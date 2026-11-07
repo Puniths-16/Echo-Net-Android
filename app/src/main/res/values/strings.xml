@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">ECHO-NET</string>
+    <string name="tab_status">Status</string>
+    <string name="tab_messages">Messages</string>
+    <string name="tab_sos">SOS</string>
+    <string name="tab_network">Network</string>
+    <string name="tab_ai">AI Aid</string>
+</resources>

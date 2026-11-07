@@ -1,0 +1,65 @@
+# ==============================================================================
+# ECHO-NET Android - Root .gitignore
+# ==============================================================================
+
+# Built binaries, intermediate objects and outputs
+.gradle/
+build/
+*/build/
+app/build/
+out/
+.kotlin/
+
+# Local device & SDK configuration (never commit machine-specific paths)
+local.properties
+*.properties.local
+
+# Android Studio / IntelliJ IDEA / VS Code project files
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+
+# Keystores, signing keys, and secrets
+*.keystore
+*.jks
+signing.properties
+secrets.properties
+
+# AI Model Binaries (GGUF, MediaPipe tasks, ONNX, TFLite) - Do not commit weights
+*.gguf
+*.task
+*.bin
+*.onnx
+*.tflite
+
+# Android package artifacts and compiled bytecode
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Native build cache
+.cxx/
+.externalNativeBuild/
+
+# OS-generated metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+ehthumbs.db
+
+# Log and temporary files
+*.log
+*.tmp
+*.temp
+
+# Multi-agent coordination scratchpad (transient progress/briefings)
+# Preserves .agents/rules/ and ORIGINAL_REQUEST.md
+.agents/teamwork/*
+!.agents/teamwork/ORIGINAL_REQUEST.md
+
+# Ensure Gradle wrapper JAR is tracked
+!gradle/wrapper/gradle-wrapper.jar
