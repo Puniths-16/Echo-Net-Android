@@ -145,20 +145,95 @@ class PacketForwardingEngineTest {
     }
 
     @Test
-    fun testDestinationMismatchRejection() = runBlocking {
+    fun testMultiHopForwardingToRelayCandidate() = runBlocking {
         val packet = createPacketEntity(
-            packetId = "pkt-mismatch",
+            packetId = "pkt-multihop",
             source = "node-a",
             dest = "node-c",
             status = PacketStatus.STORED
         )
         dtnPacketDao.insert(packet)
 
-        // Attempt forwarding to peer node-d instead of destination node-c
+        // Forward to intermediate relay node-d instead of direct destination node-c
         val result = engine.forwardSinglePacket(packet, "192.168.49.4", "node-d")
 
-        assertFalse("Must not forward to a node that is not the packet's destination", result)
+        assertTrue("Multi-hop forwarding to eligible relay node-d must succeed", result)
+        val sent = transportManager.lastSentPacket
+        assertNotNull("Packet should be transmitted over transport to relay", sent)
+        assertEquals("pkt-multihop", sent!!.packetId)
+        assertEquals("node-c", sent.destinationNodeId)
+        assertEquals(1, sent.hopCount)
+    }
+
+    @Test
+    fun testOriginatorLoopRejection() = runBlocking {
+        val packet = createPacketEntity(
+            packetId = "pkt-loop",
+            source = "node-a",
+            dest = "node-c",
+            status = PacketStatus.STORED
+        )
+        dtnPacketDao.insert(packet)
+
+        // Attempt forwarding back to packet originator (node-a)
+        val result = engine.forwardSinglePacket(packet, "192.168.49.1", "node-a")
+
+        assertFalse("Must never forward packet back to its original sender", result)
         assertNull(transportManager.lastSentPacket)
+    }
+
+    @Test
+    fun testBroadcastPacketForwarding() = runBlocking {
+        val packet = createPacketEntity(
+            packetId = "pkt-broadcast-sos",
+            source = "node-a",
+            dest = "BROADCAST",
+            priority = Priority.SOS,
+            status = PacketStatus.STORED
+        )
+        dtnPacketDao.insert(packet)
+
+        val result = engine.forwardSinglePacket(packet, "192.168.49.2", "node-b")
+
+        assertTrue("Broadcast packet must be forwarded to connected peer node-b", result)
+        val sent = transportManager.lastSentPacket
+        assertNotNull(sent)
+        assertEquals("BROADCAST", sent!!.destinationNodeId)
+    }
+
+    @Test
+    fun testBroadcastDoesNotReflectToOriginator() = runBlocking {
+        val packet = createPacketEntity(
+            packetId = "pkt-broadcast-origin",
+            source = "node-b",
+            dest = "BROADCAST",
+            status = PacketStatus.STORED
+        )
+        dtnPacketDao.insert(packet)
+
+        val result = engine.forwardSinglePacket(packet, "192.168.49.2", "node-b")
+
+        assertFalse("Broadcast packet must not be reflected back to originator node-b", result)
+        assertNull(transportManager.lastSentPacket)
+    }
+
+    @Test
+    fun testDuplicateSuppressionLru() = runBlocking {
+        val packet = createPacketEntity(
+            packetId = "pkt-dup-test",
+            source = "node-a",
+            dest = "node-c",
+            status = PacketStatus.STORED
+        )
+        dtnPacketDao.insert(packet)
+
+        val first = engine.forwardSinglePacket(packet, "192.168.49.3", "node-c")
+        assertTrue(first)
+
+        // Reset status to STORED to simulate re-queued packet with same packetId & nonce
+        dtnPacketDao.updateStatus(packet.packetId, PacketStatus.STORED)
+        val duplicateAttempt = engine.forwardSinglePacket(packet, "192.168.49.3", "node-c")
+        assertFalse("Duplicate packet must be dropped by LRU cache", duplicateAttempt)
     }
 
     @Test
@@ -196,6 +271,7 @@ class PacketForwardingEngineTest {
         assertFalse(result)
         val stored = dtnPacketDao.getById("pkt-fwd-fail")!!
         assertEquals("Failed forward attempt must revert status back to STORED", PacketStatus.STORED, stored.status)
+        assertEquals("Failed forward attempt must revert hopCount", packet.hopCount, stored.hopCount)
         assertTrue(researchLogDao.logs.any { it.eventType == "PACKET_FORWARDING_FAILED" })
     }
 
@@ -322,6 +398,40 @@ class PacketForwardingEngineTest {
         assertNull(direct.batteryPercent)
     }
 
+    @Test
+    fun testRelayCandidateScoringAndEligibility() {
+        val direct = RelayCandidate(
+            echoNetNodeId = "node-c",
+            peerIp = "192.168.49.3",
+            isDirectDestination = true
+        )
+        val highRelay = RelayCandidate(
+            echoNetNodeId = "node-b",
+            peerIp = "192.168.49.2",
+            isDirectDestination = false,
+            batteryPercent = 90,
+            signalStrength = -55,
+            role = com.echonet.app.data.model.NodeRole.RELAY
+        )
+        val criticalBatteryRelay = RelayCandidate(
+            echoNetNodeId = "node-d",
+            peerIp = "192.168.49.4",
+            isDirectDestination = false,
+            batteryPercent = 12,
+            role = com.echonet.app.data.model.NodeRole.RELAY
+        )
+
+        assertTrue(direct.calculateScore() >= RelayCandidate.DIRECT_DESTINATION_SCORE)
+        assertTrue(direct.isEligible())
+
+        assertTrue(highRelay.calculateScore() > 0.0)
+        assertTrue(highRelay.isEligible())
+
+        assertTrue(criticalBatteryRelay.calculateScore() <= 0.0)
+        assertFalse(criticalBatteryRelay.isEligible())
+        assertTrue(criticalBatteryRelay.isEligible(isBroadcast = true, isEmergency = true))
+    }
+
     private fun createPacketEntity(
         packetId: String,
         source: String,
@@ -402,6 +512,12 @@ class PacketForwardingEngineTest {
         override suspend fun getForwardableTo(destinationNodeId: String, now: Long): List<DTNPacketEntity> {
             return packets.values
                 .filter { (it.status == PacketStatus.STORED || it.status == PacketStatus.QUEUED) && it.destinationNodeId == destinationNodeId && it.expiresAt > now }
+                .sortedWith(compareBy({ it.priority.ordinal }, { it.createdAt }))
+        }
+
+        override suspend fun getForwardableToOrBroadcast(destinationNodeId: String, now: Long): List<DTNPacketEntity> {
+            return packets.values
+                .filter { (it.status == PacketStatus.STORED || it.status == PacketStatus.QUEUED) && (it.destinationNodeId == destinationNodeId || it.destinationNodeId == "BROADCAST") && it.expiresAt > now }
                 .sortedWith(compareBy({ it.priority.ordinal }, { it.createdAt }))
         }
 

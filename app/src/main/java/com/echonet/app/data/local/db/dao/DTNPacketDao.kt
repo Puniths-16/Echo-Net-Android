@@ -53,6 +53,9 @@ interface DTNPacketDao {
     @Query("SELECT * FROM dtn_packets WHERE (status = 'STORED' OR status = 'QUEUED') AND destinationNodeId = :destinationNodeId AND expiresAt > :now ORDER BY priority ASC, createdAt ASC")
     suspend fun getForwardableTo(destinationNodeId: String, now: Long): List<DTNPacketEntity>
 
+    @Query("SELECT * FROM dtn_packets WHERE (status = 'STORED' OR status = 'QUEUED') AND (destinationNodeId = :destinationNodeId OR destinationNodeId = 'BROADCAST') AND expiresAt > :now ORDER BY priority ASC, createdAt ASC")
+    suspend fun getForwardableToOrBroadcast(destinationNodeId: String, now: Long): List<DTNPacketEntity>
+
     @Query("UPDATE dtn_packets SET hopCount = :hopCount WHERE packetId = :packetId")
     suspend fun updateHopCount(packetId: String, hopCount: Int)
 

@@ -56,7 +56,7 @@ class WifiDirectDiscoveryManager @Inject constructor(
     val connectedInfo: StateFlow<WifiP2pInfo?> = _connectedInfo.asStateFlow()
 
     private var connectingPeerAddress: String? = null
-    private var connectedPeerAddress: String? = null
+    val connectedPeerAddresses = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     val addressToNodeIdMap = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /**
@@ -208,7 +208,7 @@ class WifiDirectDiscoveryManager @Inject constructor(
         if (isSupported && hasDiscoveryPermission()) {
             p2pManager?.stopPeerDiscovery(channel, null)
         }
-        if (connectedPeerAddress == null && connectingPeerAddress == null) {
+        if (connectedPeerAddresses.isEmpty() && connectingPeerAddress == null) {
             unregisterReceiver()
         }
         _isDiscovering.value = false
@@ -243,7 +243,7 @@ class WifiDirectDiscoveryManager @Inject constructor(
             val mappedNodeId = addressToNodeIdMap[peerAddress]
             val existing = mappedNodeId?.let { meshNodeDao.getById(it) } ?: meshNodeDao.getById(peerAddress)
             // Preserve CONNECTING or CONNECTED state if currently interacting with this peer
-            val effectiveStatus = if (peerAddress == connectedPeerAddress) {
+            val effectiveStatus = if (connectedPeerAddresses.contains(peerAddress)) {
                 WifiP2pDevice.CONNECTED
             } else if (peerAddress == connectingPeerAddress) {
                 WifiP2pDevice.INVITED
@@ -279,7 +279,7 @@ class WifiDirectDiscoveryManager @Inject constructor(
     }
 
     @SuppressLint("MissingPermission")
-    fun connect(peerAddress: String): Boolean {
+    fun connect(peerAddress: String, role: NodeRole = NodeRole.ENDPOINT): Boolean {
         if (!isSupported || !hasDiscoveryPermission() || p2pManager == null || channel == null) {
             return false
         }
@@ -297,7 +297,7 @@ class WifiDirectDiscoveryManager @Inject constructor(
                 ResearchLogEntity(
                     eventType = "CONNECTION_REQUESTED",
                     nodeId = mappedNodeId ?: peerAddress,
-                    details = "Requested Wi-Fi Direct connection to peer $peerAddress"
+                    details = "Requested Wi-Fi Direct connection to peer $peerAddress role=$role"
                 )
             )
         }
@@ -305,6 +305,7 @@ class WifiDirectDiscoveryManager @Inject constructor(
         val config = WifiP2pConfig().apply {
             deviceAddress = peerAddress
             wps.setup = WpsInfo.PBC
+            groupOwnerIntent = if (role == NodeRole.RELAY || role == NodeRole.GATEWAY) 15 else 1
         }
 
         p2pManager.connect(channel, config, object : WifiP2pManager.ActionListener {
@@ -382,11 +383,15 @@ class WifiDirectDiscoveryManager @Inject constructor(
                 if (info.isGroupOwner) g.clientList.firstOrNull()?.deviceAddress
                 else g.owner?.deviceAddress
             }
-            ?: connectedPeerAddress
+            ?: connectedPeerAddresses.firstOrNull()
 
         if (targetAddress.isNullOrBlank()) return
 
-        connectedPeerAddress = targetAddress
+        group?.clientList?.forEach { client ->
+            client.deviceAddress?.let { connectedPeerAddresses.add(it) }
+        }
+        group?.owner?.deviceAddress?.let { connectedPeerAddresses.add(it) }
+        connectedPeerAddresses.add(targetAddress)
         connectingPeerAddress = null
 
         val mappedNodeId = addressToNodeIdMap[targetAddress]
@@ -428,9 +433,9 @@ class WifiDirectDiscoveryManager @Inject constructor(
 
     suspend fun handleDisconnection() {
         wifiDirectTransportManager.closeTransport()
-        val target = connectedPeerAddress ?: connectingPeerAddress
+        val target = connectedPeerAddresses.firstOrNull() ?: connectingPeerAddress
         connectingPeerAddress = null
-        connectedPeerAddress = null
+        connectedPeerAddresses.clear()
         _connectedInfo.value = null
 
         if (!target.isNullOrBlank()) {

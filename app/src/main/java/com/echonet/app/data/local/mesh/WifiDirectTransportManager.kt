@@ -45,7 +45,7 @@ open class WifiDirectTransportManager @Inject constructor(
 ) {
     data class PeerConnection(
         val socket: Socket,
-        val receiveJob: Job,
+        var receiveJob: Job = Job(),
         val peerIp: String,
         val sendMutex: Mutex = Mutex()
     )
@@ -104,11 +104,13 @@ open class WifiDirectTransportManager @Inject constructor(
                         ?: client.remoteSocketAddress.toString()
 
                     val peerMutex = Mutex()
+                    val peerConn = PeerConnection(socket = client, peerIp = remoteIp, sendMutex = peerMutex)
                     val receiveJob = scope.launch(Dispatchers.IO) {
-                        startReceiveLoop(client, remoteIp)
+                        startReceiveLoop(client, remoteIp, peerConn)
                     }
+                    peerConn.receiveJob = receiveJob
 
-                    connectedPeers[remoteIp] = PeerConnection(client, receiveJob, remoteIp, peerMutex)
+                    connectedPeers[remoteIp] = peerConn
                     _transportState.value = TransportState.READY
 
                     researchLogDao.insert(
@@ -148,50 +150,65 @@ open class WifiDirectTransportManager @Inject constructor(
 
         _transportState.value = TransportState.CONNECTING
         clientJob = scope.launch(Dispatchers.IO) {
-            try {
-                val remoteIp = groupOwnerAddress.hostAddress ?: "go"
-                researchLogDao.insert(
-                    ResearchLogEntity(
-                        eventType = "TRANSPORT_CONNECT_ATTEMPT",
-                        details = "Group Client attempting connection to $remoteIp:$PORT"
-                    )
-                )
+            val remoteIp = groupOwnerAddress.hostAddress ?: "go"
+            var connected = false
+            var attempts = 0
+            var lastException: Exception? = null
 
-                val socket = Socket()
-                socket.connect(InetSocketAddress(groupOwnerAddress, PORT), CONNECT_TIMEOUT_MS)
-
-                val peerMutex = Mutex()
-                val receiveJob = scope.launch(Dispatchers.IO) {
-                    startReceiveLoop(socket, remoteIp)
-                }
-
-                connectedPeers[remoteIp] = PeerConnection(socket, receiveJob, remoteIp, peerMutex)
-                _transportState.value = TransportState.READY
-
-                researchLogDao.insert(
-                    ResearchLogEntity(
-                        eventType = "PEER_CONNECTED",
-                        nodeId = remoteIp,
-                        details = "Group Client connected to Group Owner at $remoteIp:$PORT"
-                    )
-                )
-
-                // Initiate HELLO exchange with Group Owner
-                scope.launch(Dispatchers.IO) {
-                    try {
-                        getEngine()?.sendHello(remoteIp)
-                    } catch (_: Exception) {}
-                }
-            } catch (e: Exception) {
-                if (isActive && _transportState.value != TransportState.DISCONNECTED) {
-                    _transportState.value = TransportState.FAILED
+            while (isActive && attempts < 5 && !connected) {
+                attempts++
+                try {
                     researchLogDao.insert(
                         ResearchLogEntity(
-                            eventType = "TRANSPORT_FAILURE",
-                            details = "Client connection to GO failed: ${e.message}"
+                            eventType = "TRANSPORT_CONNECT_ATTEMPT",
+                            details = "Group Client attempting connection to $remoteIp:$PORT attempt=$attempts"
                         )
                     )
+
+                    val socket = Socket()
+                    socket.connect(InetSocketAddress(groupOwnerAddress, PORT), CONNECT_TIMEOUT_MS)
+
+                    val peerMutex = Mutex()
+                    val peerConn = PeerConnection(socket = socket, peerIp = remoteIp, sendMutex = peerMutex)
+                    val receiveJob = scope.launch(Dispatchers.IO) {
+                        startReceiveLoop(socket, remoteIp, peerConn)
+                    }
+                    peerConn.receiveJob = receiveJob
+
+                    connectedPeers[remoteIp] = peerConn
+                    _transportState.value = TransportState.READY
+                    connected = true
+
+                    researchLogDao.insert(
+                        ResearchLogEntity(
+                            eventType = "PEER_CONNECTED",
+                            nodeId = remoteIp,
+                            details = "Group Client connected to Group Owner at $remoteIp:$PORT on attempt $attempts"
+                        )
+                    )
+
+                    // Initiate HELLO exchange with Group Owner
+                    scope.launch(Dispatchers.IO) {
+                        try {
+                            getEngine()?.sendHello(remoteIp)
+                        } catch (_: Exception) {}
+                    }
+                } catch (e: Exception) {
+                    lastException = e
+                    if (attempts < 5 && isActive && _transportState.value != TransportState.DISCONNECTED) {
+                        delay(500)
+                    }
                 }
+            }
+
+            if (!connected && isActive && _transportState.value != TransportState.DISCONNECTED) {
+                _transportState.value = TransportState.FAILED
+                researchLogDao.insert(
+                    ResearchLogEntity(
+                        eventType = "TRANSPORT_FAILURE",
+                        details = "Client connection to GO failed after 5 attempts: ${lastException?.message}"
+                    )
+                )
             }
         }
     }
@@ -209,6 +226,9 @@ open class WifiDirectTransportManager @Inject constructor(
 
         return withContext(Dispatchers.IO) {
             peer.sendMutex.withLock {
+                if (socket.isClosed || !socket.isConnected) {
+                    return@withContext false
+                }
                 try {
                     researchLogDao.insert(
                         ResearchLogEntity(
@@ -241,8 +261,10 @@ open class WifiDirectTransportManager @Inject constructor(
                     )
                     // Disconnect only this failed peer
                     try { socket.close() } catch (_: Exception) {}
-                    connectedPeers.remove(peerIp)
-                    getEngine()?.unregisterPeer(peerIp)
+                    val wasRemoved = connectedPeers.remove(peerIp, peer)
+                    if (wasRemoved) {
+                        getEngine()?.unregisterPeer(peerIp)
+                    }
 
                     if (connectedPeers.isEmpty() && _transportState.value == TransportState.READY) {
                         _transportState.value = TransportState.DISCONNECTED
@@ -269,7 +291,7 @@ open class WifiDirectTransportManager @Inject constructor(
         return sendPacketToPeer(firstPeerIp, packet)
     }
 
-    private suspend fun startReceiveLoop(socket: Socket, peerIp: String) {
+    private suspend fun startReceiveLoop(socket: Socket, peerIp: String, peerConnection: PeerConnection) {
         val inStream = socket.getInputStream()
         val localNodeId = identityManager.getDeviceId()
 
@@ -299,7 +321,7 @@ open class WifiDirectTransportManager @Inject constructor(
                 // Phase 4 HELLO intercept: must NOT enter DTNPacketDao or normal packet forwarding!
                 if (packet.messageType == PacketForwardingEngine.MESSAGE_TYPE_HELLO) {
                     val peerNodeId = packet.sourceNodeId
-                    getEngine()?.onHelloReceived(peerIp, peerNodeId)
+                    getEngine()?.onHelloReceived(peerIp, peerNodeId, packet.payload)
                     continue
                 }
 
@@ -391,8 +413,10 @@ open class WifiDirectTransportManager @Inject constructor(
                 socket.close()
             } catch (_: Exception) {}
 
-            connectedPeers.remove(peerIp)
-            getEngine()?.unregisterPeer(peerIp)
+            val wasRemoved = connectedPeers.remove(peerIp, peerConnection)
+            if (wasRemoved) {
+                getEngine()?.unregisterPeer(peerIp)
+            }
 
             scope.launch(Dispatchers.IO) {
                 researchLogDao.insert(
@@ -426,7 +450,7 @@ open class WifiDirectTransportManager @Inject constructor(
         clientJob = null
 
         for ((peerIp, peer) in connectedPeers) {
-            peer.receiveJob.cancel()
+            peer.receiveJob?.cancel()
             try {
                 peer.socket.close()
             } catch (_: Exception) {}
