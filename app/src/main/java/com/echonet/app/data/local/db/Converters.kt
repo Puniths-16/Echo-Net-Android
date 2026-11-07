@@ -4,6 +4,7 @@ import androidx.room.TypeConverter
 import com.echonet.app.data.model.*
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import java.util.Base64
 
 class Converters {
     private val gson = Gson()
@@ -55,6 +56,13 @@ class Converters {
     @TypeConverter
     fun toMessageType(value: String): MessageType = MessageType.valueOf(value)
 
+    @TypeConverter
+    fun fromTrustState(value: TrustState): String = value.name
+
+    @TypeConverter
+    fun toTrustState(value: String): TrustState =
+        try { TrustState.valueOf(value) } catch (_: Exception) { TrustState.UNVERIFIED }
+
     // --- List Converters ---
 
     @TypeConverter
@@ -69,8 +77,14 @@ class Converters {
     // --- ByteArray Converter ---
 
     @TypeConverter
-    fun fromByteArray(value: ByteArray?): String? = value?.let { android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP) }
+    fun fromByteArray(value: ByteArray?): String? = value?.let { Base64.getEncoder().encodeToString(it) }
 
     @TypeConverter
-    fun toByteArray(value: String?): ByteArray? = value?.let { android.util.Base64.decode(it, android.util.Base64.NO_WRAP) }
+    fun toByteArray(value: String?): ByteArray? = value?.let {
+        try {
+            Base64.getDecoder().decode(it)
+        } catch (_: Exception) {
+            null
+        }
+    }
 }

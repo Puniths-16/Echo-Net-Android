@@ -60,12 +60,11 @@ fun ChatScreen(
                     color = Foreground
                 )
                 Text(
-                    text = if (thread?.isGroup == true) "${thread?.participants?.size ?: 0} members" else "1 hop · encrypted",
+                    text = if (thread?.isGroup == true) "${thread?.participants?.size ?: 0} members" else "Direct Peer",
                     style = MaterialTheme.typography.bodySmall,
                     color = MutedForeground
                 )
             }
-            Icon(Icons.Outlined.Lock, contentDescription = "Encrypted", tint = Accent, modifier = Modifier.padding(16.dp))
         }
 
         // Message List
@@ -244,7 +243,7 @@ fun ChatScreen(
                 value = inputText,
                 onValueChange = { inputText = it },
                 modifier = Modifier.weight(1f),
-                placeholder = { Text("Encrypted message...", color = MutedForeground) },
+                placeholder = { Text("Message...", color = MutedForeground) },
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = Background,
                     unfocusedContainerColor = Background,

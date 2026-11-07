@@ -57,6 +57,13 @@ class WifiDirectDiscoveryManager @Inject constructor(
 
     private var connectingPeerAddress: String? = null
     private var connectedPeerAddress: String? = null
+    val addressToNodeIdMap = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun registerNodeIdMapping(deviceAddress: String, nodeId: String) {
+        addressToNodeIdMap[deviceAddress] = nodeId
+    }
+
+    fun getNodeIdForAddress(deviceAddress: String): String? = addressToNodeIdMap[deviceAddress]
 
     private var isReceiverRegistered = false
 
@@ -183,14 +190,15 @@ class WifiDirectDiscoveryManager @Inject constructor(
     suspend fun handleDiscoveredDevices(devices: Collection<WifiP2pDevice>) {
         val now = System.currentTimeMillis()
         for (device in devices) {
-            val peerId = device.deviceAddress
-            if (peerId.isNullOrBlank()) continue
+            val peerAddress = device.deviceAddress
+            if (peerAddress.isNullOrBlank()) continue
 
-            val existing = meshNodeDao.getById(peerId)
+            val mappedNodeId = addressToNodeIdMap[peerAddress]
+            val existing = mappedNodeId?.let { meshNodeDao.getById(it) } ?: meshNodeDao.getById(peerAddress)
             // Preserve CONNECTING or CONNECTED state if currently interacting with this peer
-            val effectiveStatus = if (peerId == connectedPeerAddress) {
+            val effectiveStatus = if (peerAddress == connectedPeerAddress) {
                 WifiP2pDevice.CONNECTED
-            } else if (peerId == connectingPeerAddress) {
+            } else if (peerAddress == connectingPeerAddress) {
                 WifiP2pDevice.INVITED
             } else {
                 device.status
@@ -198,10 +206,11 @@ class WifiDirectDiscoveryManager @Inject constructor(
 
             val updated = buildOrUpdateMeshNode(
                 existing = existing,
-                deviceAddress = peerId,
+                deviceAddress = peerAddress,
                 deviceName = device.deviceName,
                 deviceStatus = effectiveStatus,
-                timestamp = now
+                timestamp = now,
+                echoNetNodeId = mappedNodeId
             )
 
             meshNodeDao.upsert(updated)
@@ -210,8 +219,8 @@ class WifiDirectDiscoveryManager @Inject constructor(
                 ResearchLogEntity(
                     eventType = "DISCOVERY",
                     timestamp = now,
-                    nodeId = peerId,
-                    details = "Discovered peer address=$peerId name=${updated.name} status=${device.status} state=${updated.state.name}"
+                    nodeId = updated.id,
+                    details = "Discovered peer address=$peerAddress nodeId=${updated.id} name=${updated.name} status=${device.status} state=${updated.state.name}"
                 )
             )
         }
@@ -423,8 +432,10 @@ class WifiDirectDiscoveryManager @Inject constructor(
             deviceAddress: String,
             deviceName: String?,
             deviceStatus: Int,
-            timestamp: Long = System.currentTimeMillis()
+            timestamp: Long = System.currentTimeMillis(),
+            echoNetNodeId: String? = null
         ): MeshNodeEntity {
+            val resolvedId = echoNetNodeId ?: existing?.id ?: deviceAddress
             val resolvedName = if (!deviceName.isNullOrBlank()) {
                 deviceName
             } else {
@@ -435,13 +446,14 @@ class WifiDirectDiscoveryManager @Inject constructor(
 
             return if (existing != null) {
                 existing.copy(
+                    id = resolvedId,
                     name = resolvedName,
                     state = nodeState,
                     lastSeen = timestamp
                 )
             } else {
                 MeshNodeEntity(
-                    id = deviceAddress,
+                    id = resolvedId,
                     name = resolvedName,
                     distance = 0.0, // Real Wi-Fi Direct does not measure distance
                     signalStrength = 0, // Unmeasured

@@ -19,7 +19,7 @@ import com.echonet.app.data.local.db.entity.*
         ForwardingEventEntity::class,
         ResearchLogEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -35,6 +35,12 @@ abstract class AppDatabase : RoomDatabase() {
 
     companion object {
         const val DATABASE_NAME = "echo_net_db"
+
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `peer_identities` ADD COLUMN `trustState` TEXT NOT NULL DEFAULT 'UNVERIFIED'")
+            }
+        }
 
         val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {

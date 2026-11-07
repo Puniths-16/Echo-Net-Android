@@ -4,6 +4,7 @@ import com.echonet.app.data.local.db.dao.MessageDao
 import com.echonet.app.data.local.db.dao.ThreadDao
 import com.echonet.app.data.local.db.entity.MessageEntity
 import com.echonet.app.data.local.db.entity.ThreadEntity
+import com.echonet.app.data.local.identity.IdentityManager
 import com.echonet.app.data.model.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -19,7 +20,8 @@ data class MessagesState(
 @Singleton
 class MessagesRepository @Inject constructor(
     private val messageDao: MessageDao,
-    private val threadDao: ThreadDao
+    private val threadDao: ThreadDao,
+    private val identityManager: IdentityManager? = null
 ) {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val _state = MutableStateFlow(MessagesState())
@@ -49,17 +51,18 @@ class MessagesRepository @Inject constructor(
     }
 
     fun sendMessage(threadId: String, content: String, type: MessageType = MessageType.TEXT) {
-        val newMessage = MessageEntity(
-            id = UUID.randomUUID().toString(),
-            threadId = threadId,
-            fromId = "node-self",
-            fromName = "You",
-            content = content,
-            type = type,
-            status = MessageStatus.SENT
-        )
-
         scope.launch {
+            val fromNodeId = identityManager?.getDeviceId() ?: "unknown"
+            val newMessage = MessageEntity(
+                id = UUID.randomUUID().toString(),
+                threadId = threadId,
+                fromId = fromNodeId,
+                fromName = "You",
+                content = content,
+                type = type,
+                status = MessageStatus.SENT,
+                encrypted = false
+            )
             messageDao.insert(newMessage)
             // In online mode, delivery is handled by Firebase.
             // In offline mode, delivery is handled by DTN relay.

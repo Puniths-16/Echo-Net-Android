@@ -17,5 +17,5 @@ data class MessageEntity(
     val timestamp: Long = System.currentTimeMillis(),
     val status: MessageStatus = MessageStatus.SENT,
     val hops: Int = 0,
-    val encrypted: Boolean = true
+    val encrypted: Boolean = false
 )

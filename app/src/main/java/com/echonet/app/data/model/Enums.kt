@@ -32,3 +32,9 @@ enum class MessageStatus {
 enum class MessageType {
     TEXT, VOICE, SOS, LOCATION
 }
+
+enum class TrustState {
+    UNVERIFIED,
+    VERIFICATION_NEEDED,
+    VERIFIED
+}

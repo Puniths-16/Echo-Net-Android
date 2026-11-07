@@ -89,19 +89,10 @@ class NetworkRepository @Inject constructor(
             }
         }
 
-        // Real Connectivity Tracking & Auto Peacetime ↔ Crisis switching
+        // Real Connectivity Tracking (User controls Peacetime ↔ Crisis mode per DEC-008 & AGENTS.md §4)
         scope.launch {
             connectivityMonitor.getConnectivityUpdates().collect { isConnected ->
-                val currentMode = _state.value.mode
                 _state.update { it.copy(internetAvailable = isConnected) }
-
-                if (isConnected && currentMode == NetworkMode.CRISIS) {
-                    // Auto switch to peacetime when internet restores
-                    switchMode(NetworkMode.PEACETIME)
-                } else if (!isConnected && currentMode == NetworkMode.PEACETIME) {
-                    // Auto switch to crisis when internet is lost
-                    switchMode(NetworkMode.CRISIS)
-                }
             }
         }
 

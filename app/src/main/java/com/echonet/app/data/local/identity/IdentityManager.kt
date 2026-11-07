@@ -9,10 +9,14 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.echonet.app.data.model.DeviceIdentity
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flow
 import java.security.*
 import java.security.spec.ECGenParameterSpec
+import java.security.spec.X509EncodedKeySpec
+import java.util.Base64
 import java.util.UUID
 import javax.crypto.KeyAgreement
 import javax.inject.Inject
@@ -46,10 +50,14 @@ open class IdentityManager @Inject constructor(
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     }
 
+    private val _inMemoryIdentity = MutableStateFlow<DeviceIdentity?>(null)
+    private val _inMemoryOnboarding = MutableStateFlow(false)
+    private var cachedPrivateKey: PrivateKey? = null
+
     /**
      * Flow of the current device identity. Null if not yet initialized.
      */
-    val identity: Flow<DeviceIdentity?> = kotlinx.coroutines.flow.flow {
+    val identity: Flow<DeviceIdentity?> = flow {
         val ctx = context
         if (ctx != null) {
             ctx.identityDataStore.data.collect { prefs ->
@@ -58,25 +66,29 @@ open class IdentityManager @Inject constructor(
                 val pubKeyB64 = prefs[Keys.PUBLIC_KEY] ?: return@collect
                 val createdAt = prefs[Keys.CREATED_AT] ?: System.currentTimeMillis()
 
-                val publicKey = android.util.Base64.decode(pubKeyB64, android.util.Base64.NO_WRAP)
+                val publicKey = try {
+                    Base64.getDecoder().decode(pubKeyB64)
+                } catch (e: Exception) {
+                    return@collect
+                }
                 emit(DeviceIdentity(deviceId, nodeName, publicKey, createdAt))
             }
         } else {
-            emit(null)
+            emitAll(_inMemoryIdentity)
         }
     }
 
     /**
      * Whether onboarding has been completed.
      */
-    val isOnboardingComplete: Flow<Boolean> = kotlinx.coroutines.flow.flow {
+    val isOnboardingComplete: Flow<Boolean> = flow {
         val ctx = context
         if (ctx != null) {
             ctx.identityDataStore.data.collect { prefs ->
                 emit(prefs[Keys.ONBOARDING_COMPLETE] ?: false)
             }
         } else {
-            emit(false)
+            emitAll(_inMemoryOnboarding)
         }
     }
 
@@ -85,43 +97,56 @@ open class IdentityManager @Inject constructor(
      * Generates ECDH key pair and persists everything.
      */
     suspend fun initializeIdentity(nodeName: String): DeviceIdentity {
-        val ctx = context ?: throw IllegalStateException("Context required")
         val deviceId = UUID.randomUUID().toString()
         val keyPair = generateECDHKeyPair()
         val publicKeyBytes = keyPair.public.encoded
         val now = System.currentTimeMillis()
+        val upperName = nodeName.uppercase()
 
-        val pubKeyB64 = android.util.Base64.encodeToString(publicKeyBytes, android.util.Base64.NO_WRAP)
+        cachedPrivateKey = keyPair.private
 
-        ctx.identityDataStore.edit { prefs ->
-            prefs[Keys.DEVICE_ID] = deviceId
-            prefs[Keys.NODE_NAME] = nodeName.uppercase()
-            prefs[Keys.PUBLIC_KEY] = pubKeyB64
-            prefs[Keys.CREATED_AT] = now
+        val ctx = context
+        if (ctx != null) {
+            val pubKeyB64 = Base64.getEncoder().encodeToString(publicKeyBytes)
+            ctx.identityDataStore.edit { prefs ->
+                prefs[Keys.DEVICE_ID] = deviceId
+                prefs[Keys.NODE_NAME] = upperName
+                prefs[Keys.PUBLIC_KEY] = pubKeyB64
+                prefs[Keys.CREATED_AT] = now
+            }
+            storePrivateKeyInKeystore(keyPair.private)
         }
 
-        // Store private key in Android Keystore
-        storePrivateKeyInKeystore(keyPair.private)
-
-        return DeviceIdentity(deviceId, nodeName.uppercase(), publicKeyBytes, now)
+        val identityObj = DeviceIdentity(deviceId, upperName, publicKeyBytes, now)
+        _inMemoryIdentity.value = identityObj
+        return identityObj
     }
 
     /**
      * Mark onboarding as complete.
      */
     suspend fun completeOnboarding() {
-        context?.identityDataStore?.edit { prefs ->
-            prefs[Keys.ONBOARDING_COMPLETE] = true
+        val ctx = context
+        if (ctx != null) {
+            ctx.identityDataStore.edit { prefs ->
+                prefs[Keys.ONBOARDING_COMPLETE] = true
+            }
         }
+        _inMemoryOnboarding.value = true
     }
 
     /**
      * Update the node name.
      */
     suspend fun updateNodeName(name: String) {
-        context?.identityDataStore?.edit { prefs ->
-            prefs[Keys.NODE_NAME] = name.uppercase()
+        val upperName = name.uppercase()
+        val ctx = context
+        if (ctx != null) {
+            ctx.identityDataStore.edit { prefs ->
+                prefs[Keys.NODE_NAME] = upperName
+            }
         }
+        _inMemoryIdentity.value = _inMemoryIdentity.value?.copy(nodeName = upperName)
     }
 
     /**
@@ -133,29 +158,38 @@ open class IdentityManager @Inject constructor(
      * Get the device ID or "unknown" if not initialized.
      */
     open suspend fun getDeviceId(): String {
-        val ctx = context ?: return "unknown"
-        return ctx.identityDataStore.data.first()[Keys.DEVICE_ID] ?: "unknown"
+        val ctx = context
+        if (ctx != null) {
+            return ctx.identityDataStore.data.first()[Keys.DEVICE_ID]
+                ?: _inMemoryIdentity.value?.deviceId
+                ?: "unknown"
+        }
+        return _inMemoryIdentity.value?.deviceId ?: "unknown"
     }
 
     /**
      * Get the node name or "UNKNOWN" if not initialized.
      */
     open suspend fun getNodeName(): String {
-        val ctx = context ?: return "UNKNOWN"
-        return ctx.identityDataStore.data.first()[Keys.NODE_NAME] ?: "UNKNOWN"
+        val ctx = context
+        if (ctx != null) {
+            return ctx.identityDataStore.data.first()[Keys.NODE_NAME]
+                ?: _inMemoryIdentity.value?.nodeName
+                ?: "UNKNOWN"
+        }
+        return _inMemoryIdentity.value?.nodeName ?: "UNKNOWN"
     }
 
     /**
      * Perform ECDH key agreement with a peer's public key to derive a shared secret.
      */
-    fun deriveSharedSecret(peerPublicKeyBytes: ByteArray): ByteArray? {
+    open fun deriveSharedSecret(peerPublicKeyBytes: ByteArray): ByteArray? {
         return try {
-            val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-            val privateKey = keyStore.getKey(KEYSTORE_ALIAS, null) as? PrivateKey ?: return null
+            val privateKey = getPrivateKey() ?: return null
 
             val keyFactory = KeyFactory.getInstance("EC")
             val peerPublicKey = keyFactory.generatePublic(
-                java.security.spec.X509EncodedKeySpec(peerPublicKeyBytes)
+                X509EncodedKeySpec(peerPublicKeyBytes)
             )
 
             val keyAgreement = KeyAgreement.getInstance("ECDH")
@@ -163,9 +197,19 @@ open class IdentityManager @Inject constructor(
             keyAgreement.doPhase(peerPublicKey, true)
             keyAgreement.generateSecret()
         } catch (e: Exception) {
-            e.printStackTrace()
             null
         }
+    }
+
+    private fun getPrivateKey(): PrivateKey? {
+        try {
+            val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            val key = keyStore.getKey(KEYSTORE_ALIAS, null) as? PrivateKey
+            if (key != null) return key
+        } catch (_: Throwable) {
+            // AndroidKeyStore unavailable or failed; fall back to cached software key
+        }
+        return cachedPrivateKey
     }
 
     /**
@@ -187,8 +231,8 @@ open class IdentityManager @Inject constructor(
                     .build()
             )
             kpg.generateKeyPair()
-        } catch (e: Exception) {
-            // Fallback to software key generation
+        } catch (_: Throwable) {
+            // Fallback to software key generation (NIST P-256)
             val kpg = KeyPairGenerator.getInstance("EC")
             kpg.initialize(ECGenParameterSpec("secp256r1"))
             kpg.generateKeyPair()
@@ -209,9 +253,8 @@ open class IdentityManager @Inject constructor(
                 val entry = KeyStore.PrivateKeyEntry(privateKey, null)
                 keyStore.setEntry(KEYSTORE_ALIAS, entry, null)
             }
-        } catch (e: Exception) {
+        } catch (_: Throwable) {
             // Keystore storage failed, key remains in memory only
-            e.printStackTrace()
         }
     }
 }

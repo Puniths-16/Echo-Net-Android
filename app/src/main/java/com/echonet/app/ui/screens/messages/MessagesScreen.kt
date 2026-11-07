@@ -40,11 +40,7 @@ fun MessagesScreen(
         ) {
             Column {
                 Text("Messages", style = MaterialTheme.typography.headlineLarge, color = Foreground)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Lock, contentDescription = null, tint = Accent, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("E2E Encrypted", style = MaterialTheme.typography.labelSmall, color = Accent)
-                }
+                Text("Local Mesh", style = MaterialTheme.typography.labelSmall, color = Accent)
             }
             IconButton(onClick = { /* New message */ }) {
                 Icon(Icons.Outlined.Edit, contentDescription = "New Message", tint = Foreground)
