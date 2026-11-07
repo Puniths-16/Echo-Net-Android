@@ -28,6 +28,9 @@ interface MeshNodeDao {
     @Query("SELECT * FROM mesh_nodes WHERE id = :nodeId")
     suspend fun getById(nodeId: String): MeshNodeEntity?
 
+    @Query("DELETE FROM mesh_nodes WHERE id = :nodeId")
+    suspend fun deleteById(nodeId: String)
+
     @Query("SELECT * FROM mesh_nodes WHERE isGateway = 1 AND lastSeen > :cutoff ORDER BY signalStrength DESC")
     fun getGatewayNodes(cutoff: Long = System.currentTimeMillis() - 60_000): Flow<List<MeshNodeEntity>>
 

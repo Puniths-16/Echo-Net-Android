@@ -39,6 +39,7 @@ abstract class AppDatabase : RoomDatabase() {
         val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `peer_identities` ADD COLUMN `trustState` TEXT NOT NULL DEFAULT 'UNVERIFIED'")
+                db.execSQL("UPDATE `peer_identities` SET `trustState` = 'VERIFIED' WHERE `trusted` = 1")
             }
         }
 

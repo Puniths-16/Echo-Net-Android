@@ -2,6 +2,7 @@ package com.echonet.app.di
 
 import com.echonet.app.data.local.datastore.PreferencesManager
 import com.echonet.app.data.local.db.dao.*
+import com.echonet.app.data.local.identity.IdentityManager
 import com.echonet.app.data.repository.MessagesRepository
 import com.echonet.app.data.repository.NetworkRepository
 import dagger.Module
@@ -44,6 +45,7 @@ object RepositoryModule {
     @Singleton
     fun provideMessagesRepository(
         messageDao: MessageDao,
-        threadDao: ThreadDao
-    ): MessagesRepository = MessagesRepository(messageDao, threadDao)
+        threadDao: ThreadDao,
+        identityManager: IdentityManager
+    ): MessagesRepository = MessagesRepository(messageDao, threadDao, identityManager)
 }

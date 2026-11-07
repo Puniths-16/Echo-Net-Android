@@ -1,13 +1,22 @@
 package com.echonet.app
 
+import android.content.Context
 import android.net.wifi.p2p.WifiP2pDevice
+import android.net.wifi.p2p.WifiP2pGroup
+import android.net.wifi.p2p.WifiP2pInfo
+import com.echonet.app.data.local.db.dao.MeshNodeDao
+import com.echonet.app.data.local.db.dao.ResearchLogDao
 import com.echonet.app.data.local.db.entity.MeshNodeEntity
 import com.echonet.app.data.local.mesh.WifiDirectDiscoveryManager
+import com.echonet.app.data.local.mesh.WifiDirectTransportManager
 import com.echonet.app.data.model.NodeRole
 import com.echonet.app.data.model.NodeState
+import io.mockk.*
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WifiDirectDiscoveryTest {
@@ -177,5 +186,125 @@ class WifiDirectDiscoveryTest {
         assertEquals(NodeState.DISCOVERED, disconnectedNode?.state)
         assertEquals(disconnectTimestamp, disconnectedNode?.lastSeen)
         assertEquals("Peer-Device", disconnectedNode?.name)
+    }
+
+    @Test
+    fun testRecordPeerNodeIdReconcilesAttributesAndDeletesOrphanMacRow() = runTest {
+        val meshNodeDao = mockk<MeshNodeDao>(relaxed = true)
+        val researchLogDao = mockk<ResearchLogDao>(relaxed = true)
+        val transportManager = mockk<WifiDirectTransportManager>(relaxed = true)
+        val context = mockk<Context>(relaxed = true)
+        every { context.getSystemService(Context.WIFI_P2P_SERVICE) } returns null
+
+        val manager = WifiDirectDiscoveryManager(
+            context = context,
+            meshNodeDao = meshNodeDao,
+            researchLogDao = researchLogDao,
+            wifiDirectTransportManager = transportManager
+        )
+
+        val mac = "02:00:00:11:22:33"
+        val uuid = "node-uuid-1234-5678"
+        val oldMacNode = MeshNodeEntity(
+            id = mac,
+            name = "Alpha-Rescue",
+            role = NodeRole.RELAY,
+            state = NodeState.CONNECTED,
+            lastSeen = 1700000000000L,
+            isGateway = true,
+            capabilities = listOf("RELAY_READY")
+        )
+
+        coEvery { meshNodeDao.getById(mac) } returns oldMacNode
+        coEvery { meshNodeDao.getById(uuid) } returns null
+
+        manager.recordPeerNodeId(mac, uuid)
+
+        assertEquals(uuid, manager.getNodeIdForAddress(mac))
+
+        val recordList = mutableListOf<MeshNodeEntity>()
+        coVerify { meshNodeDao.upsert(capture(recordList)) }
+        assertTrue(recordList.any {
+            it.id == uuid &&
+            it.name == "Alpha-Rescue" &&
+            it.role == NodeRole.RELAY &&
+            it.state == NodeState.CONNECTED &&
+            it.isGateway &&
+            it.capabilities == listOf("RELAY_READY")
+        })
+        coVerify { meshNodeDao.deleteById(mac) }
+    }
+
+    @Test
+    fun testHandleDiscoveredDevicesCleansUpOrphanMacRowWhenMappedNodeIdPresent() = runTest {
+        val meshNodeDao = mockk<MeshNodeDao>(relaxed = true)
+        val researchLogDao = mockk<ResearchLogDao>(relaxed = true)
+        val transportManager = mockk<WifiDirectTransportManager>(relaxed = true)
+        val context = mockk<Context>(relaxed = true)
+        every { context.getSystemService(Context.WIFI_P2P_SERVICE) } returns null
+
+        val manager = WifiDirectDiscoveryManager(
+            context = context,
+            meshNodeDao = meshNodeDao,
+            researchLogDao = researchLogDao,
+            wifiDirectTransportManager = transportManager
+        )
+
+        val mac = "02:00:00:44:55:66"
+        val uuid = "node-uuid-9999"
+
+        coEvery { meshNodeDao.getById(any()) } returns null
+
+        manager.registerNodeIdMapping(mac, uuid)
+
+        val device = mockk<WifiP2pDevice>(relaxed = true)
+        device.deviceAddress = mac
+        device.deviceName = "Discovered-Peer"
+        device.status = WifiP2pDevice.AVAILABLE
+
+        manager.handleDiscoveredDevices(listOf(device))
+
+        val upsertList = mutableListOf<MeshNodeEntity>()
+        coVerify { meshNodeDao.upsert(capture(upsertList)) }
+        assertTrue("Upserted nodes must contain nodeId $uuid", upsertList.any { it.id == uuid })
+        coVerify { meshNodeDao.deleteById(mac) }
+    }
+
+    @Test
+    fun testHandleConnectionEstablishedUsesMappedNodeIdAndDeletesMacRow() = runTest {
+        val meshNodeDao = mockk<MeshNodeDao>(relaxed = true)
+        val researchLogDao = mockk<ResearchLogDao>(relaxed = true)
+        val transportManager = mockk<WifiDirectTransportManager>(relaxed = true)
+        val context = mockk<Context>(relaxed = true)
+        every { context.getSystemService(Context.WIFI_P2P_SERVICE) } returns null
+
+        val manager = WifiDirectDiscoveryManager(
+            context = context,
+            meshNodeDao = meshNodeDao,
+            researchLogDao = researchLogDao,
+            wifiDirectTransportManager = transportManager
+        )
+
+        val mac = "02:00:00:77:88:99"
+        val uuid = "node-uuid-conn-123"
+
+        coEvery { meshNodeDao.getById(any()) } returns null
+
+        manager.registerNodeIdMapping(mac, uuid)
+
+        val group = mockk<WifiP2pGroup>(relaxed = true)
+        val clientDevice = mockk<WifiP2pDevice>(relaxed = true)
+        clientDevice.deviceAddress = mac
+        every { group.clientList } returns listOf(clientDevice)
+
+        val info = mockk<WifiP2pInfo>(relaxed = true)
+        info.isGroupOwner = true
+
+        manager.handleConnectionEstablished(info, group)
+
+        val connList = mutableListOf<MeshNodeEntity>()
+        coVerify { meshNodeDao.upsert(capture(connList)) }
+        assertTrue("Upserted nodes must contain connected node $uuid", connList.any { it.id == uuid && it.state == NodeState.CONNECTED })
+        coVerify { meshNodeDao.deleteById(mac) }
     }
 }
