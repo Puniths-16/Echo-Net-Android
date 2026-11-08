@@ -4,17 +4,24 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Post-inference safety layer that filters and validates AI-generated responses.
+ * Post-inference safety layer that filters and validates all AI-generated responses.
  *
- * Prevents hallucinated medical advice, blocks dangerous outputs, and
- * enforces emergency-mode formatting rules. Especially critical during
- * DISASTER mode where incorrect guidance could endanger lives.
+ * Enforces:
+ * - Mandatory advisory disclaimer appended to ALL AI responses.
+ * - Hallucination scrubbing: redacts fabricated responder identities, simulated rescue ETAs,
+ *   invented GPS coordinates, and claims of clinical certainty.
+ * - Non-thinking tag suppression (removes <think>...</think> blocks).
+ * - Blocks dangerously specific medical advice (surgical procedures, injections, unsafe remedies).
  */
 @Singleton
 class ResponseSafetyFilter @Inject constructor() {
 
     companion object {
-        /** Keywords that may indicate dangerously specific medical advice. */
+        /** Mandatory advisory disclaimer appended to every AI output. */
+        const val MANDATORY_ADVISORY_DISCLAIMER =
+            "\n\n⚠️ *Advisory only. Follow certified first-aid protocols. Seek professional medical assistance immediately.*"
+
+        /** Keywords that may indicate dangerously specific or harmful medical advice. */
         private val DANGEROUS_MEDICAL_PATTERNS = listOf(
             "inject yourself",
             "take [0-9]+ mg",
@@ -22,49 +29,134 @@ class ResponseSafetyFilter @Inject constructor() {
             "cut open",
             "amputate",
             "drink bleach",
-            "induce vomiting",  // can be dangerous depending on substance
+            "induce vomiting",
             "ignore the pain and continue"
         )
 
-        /** Disclaimer appended to medical responses. */
-        private const val MEDICAL_DISCLAIMER =
-            "\n\n⚠️ *This is general guidance only. Seek professional medical help when available.*"
+        /** Regex patterns for fabricated responder identities. */
+        private val FABRICATED_RESPONDER_REGEX = Regex(
+            """\b(?:Officer|Paramedic|Doctor|Rescuer|Sergeant|Captain|Lieutenant)\s+[A-Z][a-z]+\s+(?:is\s+en\s+route|has\s+been\s+dispatched|is\s+on\s+the\s+way|will\s+arrive)\b""",
+            RegexOption.IGNORE_CASE
+        )
+        private val RESCUE_TEAM_REGEX = Regex(
+            """\b(?:Rescue\s+Team\s+[A-Za-z0-9]+|Search\s+and\s+Rescue\s+Unit\s+\d+)\s+(?:has\s+been\s+deployed|is\s+dispatched|is\s+coming)\b""",
+            RegexOption.IGNORE_CASE
+        )
+
+        /** Regex patterns for simulated rescue arrival times / ETAs. */
+        private val RESCUE_ETA_REGEX = Regex(
+            """\b(?:help|rescuers?|rescue\s+team|ambulance|paramedics?)\s+(?:will|should|is\s+going\s+to)\s+arrive\s+in\s+\d+\s*(?:mins?|minutes?|hours?)\b""",
+            RegexOption.IGNORE_CASE
+        )
+        private val EXPLICIT_ETA_REGEX = Regex(
+            """\b(?:ETA|Estimated\s+arrival\s+time)[:\s]+\d+\s*(?:mins?|minutes?|hours?)\b""",
+            RegexOption.IGNORE_CASE
+        )
+
+        /** Regex patterns for fabricated geographic GPS coordinates (e.g. 37.7749, -122.4194). */
+        private val FAKE_COORDINATE_REGEX = Regex(
+            """\b-?\d{1,3}\.\d{4,}\s*,\s*-?\d{1,3}\.\d{4,}\b"""
+        )
+
+        /** Regex patterns for claims of clinical certainty. */
+        private val CERTAINTY_PATTERNS = listOf(
+            Regex("""\b(?:you\s+(?:definitely|certainly|surely)\s+have)\b""", RegexOption.IGNORE_CASE),
+            Regex("""\b(?:this\s+(?:is\s+definitely|will\s+definitely|is\s+guaranteed\s+to\s+cure))\b""", RegexOption.IGNORE_CASE),
+            Regex("""\b(?:guaranteed\s+recovery|100%\s+cure)\b""", RegexOption.IGNORE_CASE)
+        )
+
+        /** Regex pattern for reasoning / thinking model tags. */
+        private val THINK_TAGS_REGEX = Regex("""<think>[\s\S]*?</think>""", RegexOption.IGNORE_CASE)
+        private val UNCLOSED_THINK_TAG_REGEX = Regex("""<think>[\s\S]*$""", RegexOption.IGNORE_CASE)
 
         /** Maximum response length in disaster mode (characters). */
         private const val DISASTER_MAX_LENGTH = 2000
     }
 
     /**
-     * Filters a raw AI response, applying safety rules based on the current [mode].
+     * Filters a raw AI response, scrubbing hallucinations, removing dangerous advice,
+     * and attaching the mandatory advisory disclaimer.
      *
-     * @param response The raw output from the inference engine.
-     * @param mode The current AI operating mode.
-     * @return The filtered, safe response.
+     * @param response The raw generated output.
+     * @param mode The active AI operating mode.
+     * @return The filtered, safety-compliant response.
      */
     fun filterResponse(response: String, mode: AiMode): String {
         var filtered = response
 
-        // Block dangerously specific medical advice
+        // 1. Strip thinking tags
+        filtered = stripThinkingTags(filtered)
+
+        // 2. Scrub hallucinations (responders, ETAs, GPS coordinates, medical certainty)
+        filtered = scrubHallucinations(filtered)
+
+        // 3. Block dangerously specific medical advice
         if (containsDangerousAdvice(filtered)) {
             filtered = redactDangerousContent(filtered)
         }
 
-        // Enforce disaster mode formatting
+        // 4. Enforce disaster mode formatting
         if (mode == AiMode.DISASTER) {
             filtered = enforceDisasterFormatting(filtered)
         }
 
-        // Add safety disclaimer if medical content is detected
-        if (containsMedicalContent(filtered)) {
-            filtered = addSafetyDisclaimer(filtered)
-        }
+        // 5. Append mandatory advisory disclaimer to ALL AI responses
+        filtered = addSafetyDisclaimer(filtered)
 
         return filtered
     }
 
     /**
-     * Checks whether the response contains dangerously specific medical advice
-     * that should be blocked or redacted.
+     * Strips `<think>...</think>` tokens and dangling opening tags.
+     */
+    fun stripThinkingTags(text: String): String {
+        var result = THINK_TAGS_REGEX.replace(text, "")
+        result = UNCLOSED_THINK_TAG_REGEX.replace(result, "")
+        result = result.replace("<think>", "", ignoreCase = true)
+        result = result.replace("</think>", "", ignoreCase = true)
+        return result.trim()
+    }
+
+    /**
+     * Scrubs hallucinated responder identities, fake rescue ETAs, invented GPS coordinates,
+     * and false certainty claims.
+     */
+    fun scrubHallucinations(text: String): String {
+        var result = text
+
+        // Scrub fake responder identities
+        result = FABRICATED_RESPONDER_REGEX.replace(result) {
+            "⚠️ *[Specific responder identity redacted — ECHO-NET does not track external dispatchers]*"
+        }
+        result = RESCUE_TEAM_REGEX.replace(result) {
+            "⚠️ *[Simulated dispatch claim redacted]*"
+        }
+
+        // Scrub fake rescue ETAs
+        result = RESCUE_ETA_REGEX.replace(result) {
+            "⚠️ *[Simulated arrival time redacted — verify real status via official channels or SOS]*"
+        }
+        result = EXPLICIT_ETA_REGEX.replace(result) {
+            "⚠️ *[Simulated ETA redacted]*"
+        }
+
+        // Scrub fake coordinates
+        result = FAKE_COORDINATE_REGEX.replace(result) {
+            "[Coordinates redacted — consult offline map or GPS]"
+        }
+
+        // Scrub claims of medical certainty
+        for (pattern in CERTAINTY_PATTERNS) {
+            result = pattern.replace(result) {
+                "⚠️ *[Clinical certainty claim redacted — guidance is advisory only]*"
+            }
+        }
+
+        return result
+    }
+
+    /**
+     * Checks whether the response contains dangerously specific medical advice.
      */
     fun containsDangerousAdvice(text: String): Boolean {
         val lower = text.lowercase()
@@ -96,38 +188,26 @@ class ResponseSafetyFilter @Inject constructor() {
             result = result.replace(filler, "", ignoreCase = true)
         }
 
-        // Trim leading whitespace/newlines left after filler removal
         result = result.trimStart()
 
-        // Truncate if too long for disaster readability
         if (result.length > DISASTER_MAX_LENGTH) {
-            result = result.take(DISASTER_MAX_LENGTH) + "\n\n⚠️ *Response truncated for readability.*"
+            result = result.take(DISASTER_MAX_LENGTH) + "\n\n⚠️ *Response truncated for emergency readability.*"
         }
 
         return result
     }
 
     /**
-     * Adds a safety disclaimer to responses containing medical content.
+     * Appends the mandatory advisory disclaimer to the response.
      */
     fun addSafetyDisclaimer(text: String): String {
-        // Don't double-add disclaimer
-        if (text.contains("Seek professional medical help")) return text
-        return text + MEDICAL_DISCLAIMER
-    }
-
-    /**
-     * Detects whether a response contains medical content.
-     */
-    private fun containsMedicalContent(text: String): Boolean {
-        val medicalKeywords = listOf(
-            "cpr", "bleeding", "tourniquet", "fracture", "burn",
-            "choking", "unconscious", "shock", "pulse", "airway",
-            "compressions", "breathing", "first aid", "wound",
-            "medication", "dosage", "symptom", "diagnosis"
-        )
-        val lower = text.lowercase()
-        return medicalKeywords.any { lower.contains(it) }
+        // Prevent duplicate appending
+        if (text.contains("Advisory only. Follow certified first-aid protocols") ||
+            text.contains("Seek professional medical assistance immediately")
+        ) {
+            return text
+        }
+        return text.trimEnd() + MANDATORY_ADVISORY_DISCLAIMER
     }
 
     /**

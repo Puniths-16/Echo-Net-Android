@@ -145,68 +145,94 @@ class AiAidViewModel @Inject constructor(
     }
 
     // ═══════════════════════════════════════════════════════════════════
-    //  MESSAGE ROUTING — LLM FIRST, FALLBACK ONLY WHEN LLM UNAVAILABLE
+    //  INVERTED MESSAGE ROUTING — DETERMINISTIC PROTOCOLS TAKE PRIORITY
     // ═══════════════════════════════════════════════════════════════════
 
+    /**
+     * Processes user message through the inverted priority router:
+     * 1. Deterministic Interceptor: Evaluates against START Triage and 12 emergency protocols.
+     *    If matched, returns verified instructions immediately. The LLM is NEVER invoked for emergencies.
+     * 2. Non-Emergency Secondary: Only non-emergency queries proceed to the on-device LLM.
+     * 3. Model Not Installed: If LLM is not installed, displays clean informational status while
+     *    ensuring emergency triage remains 100% active.
+     */
     fun sendMessage(text: String) {
         if (text.isBlank() || _isGenerating.value) return
 
         val userMsgId = UUID.randomUUID().toString()
 
         viewModelScope.launch {
-            // Save user message
+            // Persist user message
             aiMessageDao.insertMessage(
                 AiMessageEntity(userMsgId, "user", text, System.currentTimeMillis())
             )
 
             val currentMode = aiMode.value
+            val isDisasterMode = (currentMode == AiMode.DISASTER)
+
+            // ─── STAGE 1: DETERMINISTIC EMERGENCY & TRIAGE INTERCEPTOR ───
+            val evaluation = fallbackEngine.evaluate(text, isDisasterMode)
+            if (evaluation != null) {
+                // Emergency or START Triage match detected!
+                val role = if (evaluation.triageResult != null) {
+                    "triage_${evaluation.category.code.lowercase()}"
+                } else {
+                    "protocol"
+                }
+
+                _lastRoute.value = if (evaluation.triageResult != null) {
+                    "START_TRIAGE: ${evaluation.category.code}"
+                } else {
+                    "DETERMINISTIC: ${evaluation.protocolId}"
+                }
+                _runtimeStatus.value = RuntimeStatus.FALLBACK_ACTIVE
+                runtimeLogger.logFallbackActivation("Deterministic Route: ${evaluation.protocolId}")
+
+                val aiMsgId = UUID.randomUUID().toString()
+                aiMessageDao.insertMessage(
+                    AiMessageEntity(aiMsgId, role, evaluation.instructions, System.currentTimeMillis())
+                )
+                return@launch
+            }
+
+            // ─── STAGE 2: GENERAL CONVERSATIONAL INQUIRY (SECONDARY) ─────
             val currentLlmState = runtimeManager.runtimeState.value
 
-            // ─── ROUTE 1: LLM IS READY → USE LLM FOR ALL PROMPTS ────
             if (currentLlmState is LlmState.Ready) {
-
-                // Only override: runtime guard (thermal/battery emergency)
-                if (runtimeGuard.shouldForceFallback()) {
+                // Guard check for battery/thermal safety
+                if (runtimeGuard.shouldForceFallback(isDisasterMode)) {
                     _lastRoute.value = "GUARD → FALLBACK"
-                    runtimeLogger.logFallbackActivation("Runtime guard forced fallback")
+                    runtimeLogger.logFallbackActivation("Runtime guard forced fallback for non-emergency query")
                     respondWithFallback(text, currentMode)
                     return@launch
                 }
 
-                _lastRoute.value = "LLM INFERENCE"
+                _lastRoute.value = "LLM INFERENCE (NON-EMERGENCY)"
                 _runtimeStatus.value = RuntimeStatus.TOKEN_STREAM_ACTIVE
                 generateWithLlm(text, currentMode)
                 return@launch
             }
 
-            // ─── ROUTE 2: LLM NOT READY → FALLBACK SAFETY NET ───────
+            // ─── STAGE 3: MODEL NOT INSTALLED / NOT READY FALLBACK ───────
             _lastRoute.value = when (currentLlmState) {
                 is LlmState.Loading -> "LLM LOADING → WAIT"
                 is LlmState.Error -> "LLM ERROR → FALLBACK"
-                is LlmState.NotLoaded -> "NO LLM → FALLBACK"
+                is LlmState.NotLoaded -> "NO MODEL → TRIAGE READY"
                 else -> "FALLBACK"
             }
-            Log.w(TAG, "LLM not ready (state=$currentLlmState), using fallback")
 
-            if (currentLlmState is LlmState.Loading) {
-                val aiMsgId = UUID.randomUUID().toString()
-                aiMessageDao.insertMessage(
-                    AiMessageEntity(
-                        aiMsgId, "assistant",
-                        "⏳ Model is loading into memory. Please wait a moment and try again.",
-                        System.currentTimeMillis()
-                    )
-                )
-                return@launch
+            _runtimeStatus.value = if (currentLlmState is LlmState.Loading) {
+                RuntimeStatus.MODEL_INITIALIZING
+            } else {
+                RuntimeStatus.NO_MODEL
             }
 
-            _runtimeStatus.value = RuntimeStatus.FALLBACK_ACTIVE
             respondWithFallback(text, currentMode)
         }
     }
 
     // ═══════════════════════════════════════════════════════════════════
-    //  LLM INFERENCE — REAL TOKEN STREAMING
+    //  LLM INFERENCE — NON-THINKING GENERATION & SAFETY FILTERING
     // ═══════════════════════════════════════════════════════════════════
 
     private suspend fun generateWithLlm(prompt: String, mode: AiMode) {
@@ -216,7 +242,7 @@ class AiAidViewModel @Inject constructor(
 
         try {
             val systemPrompt = systemPromptRouter.buildSystemPrompt(mode)
-            val fullPrompt = "$systemPrompt\n\nUser: $prompt\nECHO-NET AI:"
+            val fullPrompt = llmService.formatNonThinkingPrompt(systemPrompt, prompt)
 
             llmService.generateResponseStream(fullPrompt).collect { token ->
                 responseBuilder.append(token)
@@ -246,8 +272,7 @@ class AiAidViewModel @Inject constructor(
             _lastRoute.value = "LLM CRASHED → FALLBACK"
             runtimeLogger.logInferenceCrash("runtime", e.message ?: "Unknown")
 
-            // Crash recovery: use fallback for this message
-            val isDisasterMode = aiMode.value == AiMode.DISASTER
+            val isDisasterMode = mode == AiMode.DISASTER
             val fallbackResponse = fallbackEngine.generateResponse(prompt, isDisasterMode)
             aiMessageDao.insertMessage(
                 AiMessageEntity(aiMsgId, "assistant", fallbackResponse, System.currentTimeMillis())
@@ -258,28 +283,21 @@ class AiAidViewModel @Inject constructor(
     }
 
     // ═══════════════════════════════════════════════════════════════════
-    //  FALLBACK — INVISIBLE SAFETY NET, NEVER PRIMARY
+    //  MODEL-NOT-INSTALLED STATE & GENERAL ADVISORY FALLBACK
     // ═══════════════════════════════════════════════════════════════════
 
     private suspend fun respondWithFallback(query: String, mode: AiMode) {
         val aiMsgId = UUID.randomUUID().toString()
         val isDisasterMode = mode == AiMode.DISASTER
 
-        val matchedProtocol = fallbackEngine.findProtocol(query)
-
-        val response = if (matchedProtocol != null) {
-            runtimeLogger.logFallbackActivation("Protocol: ${matchedProtocol.title}")
-            fallbackEngine.generateResponse(query, isDisasterMode)
-        } else {
-            val llmState = runtimeManager.runtimeState.value
-            if (llmState is LlmState.Error && llmState.message.contains("Backend mismatch")) {
-                "⚠️ ${llmState.message}\n\nPlease install the recommended Gemma 2B (.task) model from ⚙️ AI Models."
-            } else {
-                "The AI model is not currently loaded. " +
-                        "Please check ⚙️ AI Models to install or troubleshoot.\n\n" +
-                        "Emergency protocols (CPR, bleeding, burns, etc.) are still available offline."
-            }
-        }
+        val response = buildString {
+            appendLine("The on-device AI model is not installed.")
+            appendLine()
+            appendLine("🛡️ **Verified Offline Emergency Triage is 100% Active:**")
+            appendLine("All 12 certified first-aid protocols (CPR, Severe Bleeding, Burns, Fractures, Choking, Shock, Hypothermia, Heatstroke, Seizures, Snakebite, Head/Spine Trauma, Evacuation) and START Mass-Casualty Triage remain fully operational without an AI model.")
+            appendLine()
+            appendLine("💡 To enable conversational natural-language assistance, sideload `qwen3-0.6b-q4_k_m.gguf` (~484 MB) via **AI Models Settings**.")
+        }.trim()
 
         aiMessageDao.insertMessage(
             AiMessageEntity(aiMsgId, "assistant", response, System.currentTimeMillis())

@@ -21,7 +21,7 @@ enum class EmergencyCategory {
  * @property triggerKeywords Keywords that, when found in a user query, activate this protocol.
  * @property shortInstructions Concise, stress-readable steps for disaster mode.
  * @property detailedInstructions Thorough step-by-step instructions for normal mode.
- * @property offlinePriorityLevel Priority ranking where 1 = critical/life-threatening and 5 = informational.
+ * @property offlinePriorityLevel Priority ranking where 1 = critical/life-threatening, 2 = urgent, 3 = delayed.
  */
 data class EmergencyProtocol(
     val id: String,
@@ -34,616 +34,493 @@ data class EmergencyProtocol(
 )
 
 /**
- * Offline knowledge base containing all built-in emergency protocols.
+ * Offline knowledge base containing verified emergency protocols.
  *
- * These protocols are designed to work with **zero network connectivity** and
- * **zero AI runtime dependencies**. Every protocol provides numbered, actionable
- * steps that a panicking person can follow under extreme stress.
+ * These protocols operate with **zero network connectivity** and **zero AI runtime dependencies**.
+ * Standardized across the 12 core emergency conditions.
  */
 object EmergencyProtocols {
 
-    /** Complete list of all 12 built-in emergency protocols. */
+    /**
+     * Standardized list of all 12 core emergency protocols.
+     */
     val ALL: List<EmergencyProtocol> = listOf(
 
-        // ── MEDICAL ────────────────────────────────────────────────
-
-        EmergencyProtocol(
-            id = "med_cpr",
-            category = EmergencyCategory.MEDICAL,
-            title = "CPR (Cardiopulmonary Resuscitation)",
-            triggerKeywords = listOf(
-                "cpr", "heart stop", "not breathing", "cardiac",
-                "no pulse", "chest compression"
-            ),
-            shortInstructions = """
-                |1. **Check response** — tap shoulders, shout "Are you okay?"
-                |2. **Call for help** — ask someone nearby to call emergency services
-                |3. **Open airway** — tilt head back, lift chin
-                |4. **30 chest compressions** — center of chest, **hard & fast**, **100-120 per minute**, 2 inches deep
-                |5. **2 rescue breaths** — pinch nose, seal mouth, blow 1 second each
-                |6. **Repeat** 30:2 cycle until help arrives or person responds
-                |⚠️ **Do NOT stop** compressions unless the person starts breathing
-            """.trimMargin().trim(),
-            detailedInstructions = """
-                |1. **Check responsiveness** — tap both shoulders firmly, shout "Are you okay?" near both ears. Look for any movement, coughing, or breathing.
-                |2. **Call for help** — if someone is nearby, direct them to call emergency services. If alone, call first, then begin CPR. Put the phone on speaker.
-                |3. **Place the person** on a **firm, flat surface** face-up.
-                |4. **Open the airway** — place one hand on the forehead and gently tilt the head back. Lift the chin with two fingers of the other hand.
-                |5. **Check for breathing** — look at the chest for movement, listen for breath sounds, and feel for air on your cheek for **no more than 10 seconds**. Gasping is NOT normal breathing.
-                |6. **Begin chest compressions:**
-                |   - Place the heel of one hand on the **center of the chest** (lower half of the breastbone).
-                |   - Place the other hand on top, interlace fingers.
-                |   - Keep arms straight, shoulders directly above hands.
-                |   - Push **hard and fast**: at least **2 inches (5 cm) deep**, rate of **100–120 compressions per minute**.
-                |   - Allow full chest recoil between compressions.
-                |   - Perform **30 compressions**.
-                |7. **Give 2 rescue breaths:**
-                |   - Pinch the nose shut.
-                |   - Create a complete seal over the mouth.
-                |   - Blow for about **1 second** each, watching for the chest to rise.
-                |   - If the chest does not rise, re-tilt the head and try again.
-                |8. **Repeat the 30:2 cycle** without interruption until:
-                |   - Emergency medical help arrives and takes over
-                |   - An AED becomes available
-                |   - The person starts breathing normally
-                |   - You are physically unable to continue
-                |9. **Child CPR differences (ages 1–8):**
-                |   - Use **one hand** for compressions (or two for larger children).
-                |   - Compress about **one-third the depth** of the chest (~2 inches / 5 cm).
-                |   - Same 30:2 ratio for single rescuer.
-                |10. **Infant CPR (under 1 year):**
-                |    - Use **two fingers** on the breastbone, just below the nipple line.
-                |    - Compress about **1.5 inches (4 cm)**.
-                |    - Cover both mouth AND nose with your mouth for breaths.
-                |
-                |⚠️ **Do NOT stop compressions** to check for a pulse repeatedly — minimise interruptions.
-                |⚠️ It is better to perform **compression-only CPR** than no CPR at all if you are uncomfortable giving breaths.
-            """.trimMargin().trim(),
-            offlinePriorityLevel = 1
-        ),
-
+        // 1. Severe Bleeding Control
         EmergencyProtocol(
             id = "med_bleeding",
             category = EmergencyCategory.MEDICAL,
             title = "Severe Bleeding Control",
             triggerKeywords = listOf(
-                "bleed", "blood", "hemorrh", "laceration", "wound", "cut"
+                "bleed", "blood", "hemorrh", "laceration", "wound", "cut", "arterial", "tourniquet"
             ),
             shortInstructions = """
-                |1. **Apply direct pressure** — press firmly with a clean cloth or clothing
-                |2. **Do NOT remove the cloth** — add more layers on top if blood soaks through
-                |3. **Elevate** the injured limb above the heart if possible
-                |4. **Tourniquet** — if bleeding won't stop on a limb, tie **2-3 inches above wound**, pull tight
-                |5. **Note the time** you applied the tourniquet
-                |⚠️ **Do NOT** remove objects embedded in the wound
+                |1. **Direct pressure** — press firmly with clean cloth or hands immediately
+                |2. **Do NOT remove soaked cloth** — stack more layers directly on top
+                |3. **Elevate** limb above heart level (if no fracture)
+                |4. **Tourniquet** — if bleeding won't stop on arm/leg, tie **2-3 inches above wound**, tighten until bleeding stops
+                |5. **Mark time** — write exact time applied on skin or tourniquet
+                |⚠️ **Do NOT** loosen tourniquet once applied
+                |⚠️ **Do NOT** remove embedded objects — stabilize in place
             """.trimMargin().trim(),
             detailedInstructions = """
-                |1. **Ensure your safety first** — wear gloves or use a barrier (plastic bag) if available to avoid blood-borne pathogens.
-                |2. **Expose the wound** — cut or remove clothing to clearly see the injury.
-                |3. **Apply direct, firm pressure:**
-                |   - Use a clean cloth, gauze, or any available fabric.
-                |   - Press firmly with the palm of your hand directly on the wound.
-                |   - Maintain **constant, uninterrupted pressure** for at least **10–15 minutes**.
-                |4. **Do NOT remove the initial cloth** — if blood soaks through, place additional layers on top and continue pressing.
-                |5. **Elevate** the injured area above the level of the heart if the injury allows and there is no suspected fracture.
-                |6. **When to apply a tourniquet:**
-                |   - Use ONLY on **limbs** (arms or legs) when direct pressure fails to control life-threatening bleeding.
-                |   - Place the tourniquet **2–3 inches (5–8 cm) above** the wound, NOT on a joint.
-                |   - Tighten until the bleeding stops.
-                |   - **Write the time of application** on the tourniquet or on the person's skin near it.
-                |   - ⚠️ **Do NOT loosen** the tourniquet once applied — wait for medical professionals.
-                |7. **What NOT to do:**
-                |   - ⚠️ Do NOT remove embedded objects (knives, glass, debris) — stabilize them in place with padding.
-                |   - ⚠️ Do NOT apply a tourniquet to the neck, chest, or abdomen.
-                |   - ⚠️ Do NOT use a tourniquet that is too narrow (e.g., wire, string) — it can cause tissue damage.
-                |   - ⚠️ Do NOT repeatedly lift the dressing to check the wound — this disrupts clot formation.
-                |8. **Monitor the person** for signs of shock: pale/cool skin, rapid breathing, confusion, weakness.
-                |9. **Keep the person still and warm** while waiting for help.
+                |1. **Safety & Protection:** Wear gloves or use plastic barriers to protect from blood-borne pathogens.
+                |2. **Expose the wound:** Cut or remove clothing to identify the exact source of hemorrhage.
+                |3. **Direct firm pressure:**
+                |   - Place sterile gauze, clean cloth, or clothing over the wound.
+                |   - Press with maximum manual pressure using palm or fingers directly over the bleeding vessel.
+                |   - Maintain constant, uninterrupted pressure for at least **10–15 minutes** without peeking.
+                |4. **Layer dressings:** If blood soaks through, add new dressings on top without removing the original layers.
+                |5. **Arterial tourniquet application (limbs only):**
+                |   - Use a commercial windlass tourniquet or a wide strip of cloth (at least 2 inches wide) with a rigid stick.
+                |   - Place **2–3 inches proximal to the wound** (between wound and heart), never over a joint.
+                |   - Twist windlass until bright red pulsing bleeding ceases and distal pulse vanishes.
+                |   - Secure windlass and write the application time (e.g., "TK 14:32") clearly on casualty's forehead.
+                |   - ⚠️ NEVER apply tourniquet to neck, chest, or abdomen.
+                |   - ⚠️ NEVER loosen a tourniquet once placed — only trained surgical staff should remove it.
+                |6. **Impalement:** Do not withdraw penetrating objects (knives, rebar, glass). Pack bulky dressings around object to secure it.
+                |7. **Shock prevention:** Lay casualty supine, elevate legs if no pelvic trauma, and insulate against hypothermia.
             """.trimMargin().trim(),
             offlinePriorityLevel = 1
         ),
 
+        // 2. CPR (Cardiopulmonary Resuscitation)
+        EmergencyProtocol(
+            id = "med_cpr",
+            category = EmergencyCategory.MEDICAL,
+            title = "CPR (Cardiopulmonary Resuscitation)",
+            triggerKeywords = listOf(
+                "cpr", "heart stop", "not breathing", "cardiac", "no pulse", "chest compression", "cardiac arrest"
+            ),
+            shortInstructions = """
+                |1. **Check response** — tap shoulders, shout "Can you hear me?"
+                |2. **Broadcast SOS** / Call emergency assistance
+                |3. **Open airway** — tilt head back, lift chin
+                |4. **30 chest compressions** — center of chest, **hard & fast**, **100-120 bpm**, 2 inches deep
+                |5. **2 rescue breaths** — pinch nose, seal mouth, 1 second each
+                |6. **Repeat 30:2** cycle without stopping
+                |⚠️ **Continuous hands-only CPR** if untrained in rescue breaths
+            """.trimMargin().trim(),
+            detailedInstructions = """
+                |1. **Assess responsiveness:** Tap both shoulders firmly. Shout loudly near ears. Look for movement.
+                |2. **Call for help / SOS:** Activate ECHO-NET Emergency SOS immediately.
+                |3. **Position casualty:** Lay flat on a firm, level surface.
+                |4. **Open airway:** Perform head-tilt / chin-lift maneuver (or jaw-thrust if cervical spine injury suspected).
+                |5. **Check respiration:** Look, listen, and feel for no more than 10 seconds. Agonal gasping is NOT breathing.
+                |6. **Chest Compressions:**
+                |   - Heel of one hand on lower half of sternum; interlace second hand on top.
+                |   - Arms straight, shoulders vertically above hands.
+                |   - Compress at rate of **100–120 per minute**, at least **2 inches (5 cm)** deep.
+                |   - Allow complete chest recoil between compressions; do not lean.
+                |7. **Rescue Breaths:**
+                |   - Pinch nostrils closed, seal mouth completely, blow for 1 second until chest visibly rises.
+                |   - Deliver 2 breaths with < 10 seconds total interruption.
+                |8. **Pediatric modifications:**
+                |   - Child (1–8 yrs): Use 1 or 2 hands, 2 inches depth.
+                |   - Infant (< 1 yr): Use 2 fingers on sternum below nipple line, 1.5 inches depth. Cover nose and mouth for breaths.
+                |9. **Continue CPR until:**
+                |   - Casualty shows definite signs of life (breathing, coughing).
+                |   - AED becomes available and prompts analysis.
+                |   - Professional responders relieve you.
+                |   - You are completely physically exhausted.
+            """.trimMargin().trim(),
+            offlinePriorityLevel = 1
+        ),
+
+        // 3. Burn Care & Thermal Injury
         EmergencyProtocol(
             id = "med_burns",
             category = EmergencyCategory.MEDICAL,
-            title = "Burn Treatment",
-            triggerKeywords = listOf("burn", "scald", "thermal"),
+            title = "Burn Care & Thermal Injury",
+            triggerKeywords = listOf(
+                "burn", "scald", "thermal", "fire burn", "chemical burn", "electrical burn", "blister"
+            ),
             shortInstructions = """
-                |1. **Remove** from the heat source immediately
-                |2. **Cool with running water** for **10–20 minutes** — start NOW
-                |3. **Remove** jewelry/clothing near the burn (before swelling)
-                |4. **Cover** loosely with a **sterile, non-stick** dressing or cling wrap
-                |5. ⚠️ **Do NOT** apply ice, butter, toothpaste, or any cream
-                |6. ⚠️ **Do NOT** burst blisters
+                |1. **Extinguish & remove** from heat source
+                |2. **Cool with running water** for **10-20 minutes** — start immediately
+                |3. **Remove rings/watches/belts** before swelling occurs
+                |4. **Cover loosely** with sterile non-stick dressing or clean plastic wrap
+                |⚠️ **Do NOT** apply ice, butter, oil, toothpaste, or ointments
+                |⚠️ **Do NOT** burst blisters
             """.trimMargin().trim(),
             detailedInstructions = """
-                |1. **Remove the person from the heat source** immediately. Ensure the area is safe.
-                |2. **Cool the burn under cool (not cold) running water** for **10–20 minutes**. This is the single most effective first-aid treatment. Start as soon as possible.
-                |3. **Remove clothing and jewelry** near the burned area before swelling begins. Do NOT remove anything stuck to the skin.
-                |4. **Assess the burn severity:**
-                |   - **1st degree** — red, painful, no blisters (e.g., mild sunburn). Treat at home.
-                |   - **2nd degree** — red, blistered, very painful, swelling. Seek medical help if larger than 3 inches.
-                |   - **3rd degree** — white/charred, leathery, may be painless due to nerve damage. **Seek immediate medical help**.
-                |5. **Cover the burn** loosely with a sterile non-stick dressing, clean cling wrap, or a clean, smooth cloth. Do NOT wrap tightly.
-                |6. **Chemical burns:**
-                |   - Remove contaminated clothing carefully.
-                |   - Flush with **large amounts of running water for 20+ minutes**.
-                |   - Do NOT try to neutralize the chemical.
-                |   - Note the chemical name if possible for medical responders.
-                |7. **Electrical burns:**
-                |   - ⚠️ **Do NOT touch** the person if they are still in contact with the electrical source.
-                |   - Disconnect the power source or use a non-conductive object to separate them.
-                |   - Electrical burns may be deeper than they appear — **always seek medical attention**.
-                |   - Monitor for heart rhythm problems (cardiac arrest risk).
-                |8. **When to seek immediate medical help:**
-                |   - Burns on the face, hands, feet, genitals, or major joints
-                |   - Burns that go all the way around a limb
-                |   - Burns larger than the person's palm
-                |   - All 3rd-degree burns
-                |   - All chemical or electrical burns
-                |   - Burns in children or elderly
-                |
-                |⚠️ **Do NOT** apply ice, butter, oil, toothpaste, or any home remedies.
-                |⚠️ **Do NOT** burst blisters — they protect against infection.
-                |⚠️ **Do NOT** use fluffy cotton or adhesive dressings directly on the burn.
+                |1. **Immediate Safety:** Stop burning process (Stop, Drop, and Roll). Remove victim from thermal contact.
+                |2. **Active Cooling:**
+                |   - Irrigate with clean, cool running water (15–25°C) for a minimum of **20 minutes**.
+                |   - ⚠️ Never use ice, freezing water, or ice packs — causes vasoconstriction and tissue ischemia.
+                |3. **Constriction Removal:** Gently take off rings, bracelets, watches, and tight clothing before edema develops. Do NOT pull away clothing adhered to charred skin.
+                |4. **Classification:**
+                |   - Superficial (1st degree): Erythema and pain. No blisters.
+                |   - Partial thickness (2nd degree): Blisters, severe pain, weeping skin.
+                |   - Full thickness (3rd degree): Leathery white, brown, or charred appearance. Insensate center.
+                |5. **Covering:**
+                |   - Apply sterile non-adherent dressing, clean linen, or plastic cling film layered longitudinally (never wrapped circumferentially).
+                |   - Keep casualty warm with dry blankets over non-burned areas to prevent hypothermia.
+                |6. **Chemical Burns:**
+                |   - Brush off dry powder before flushing. Flush with copious water for 20–30 minutes. Do not attempt acid/base neutralization.
+                |7. **Electrical Burns:**
+                |   - Ensure power is cut off before touching victim. Watch for exit wounds and cardiac dysrhythmias.
             """.trimMargin().trim(),
             offlinePriorityLevel = 2
         ),
 
-        EmergencyProtocol(
-            id = "med_choking",
-            category = EmergencyCategory.MEDICAL,
-            title = "Choking Response",
-            triggerKeywords = listOf(
-                "choking", "choke", "can't breathe", "airway blocked", "heimlich"
-            ),
-            shortInstructions = """
-                |1. **Ask** "Are you choking?" — if they cannot speak, cough, or breathe, act NOW
-                |2. **5 back blows** — lean them forward, strike firmly between shoulder blades with heel of hand
-                |3. **5 abdominal thrusts** (Heimlich) — stand behind, fist above navel, pull sharply inward and upward
-                |4. **Repeat** 5 back blows → 5 thrusts until object is expelled
-                |5. If person becomes **unconscious**, lower to ground and begin **CPR**
-                |⚠️ **Do NOT** do blind finger sweeps
-            """.trimMargin().trim(),
-            detailedInstructions = """
-                |1. **Identify choking** — the person may clutch their throat, be unable to speak/cough/breathe, turn blue, or make high-pitched sounds.
-                |2. **If the person CAN cough forcefully**, encourage them to keep coughing. Do NOT interfere.
-                |3. **If the person CANNOT cough, speak, or breathe:**
-                |   - **5 back blows:** Stand to the side and slightly behind. Support their chest with one hand and lean them forward. Deliver **5 firm blows** between the shoulder blades using the heel of your other hand.
-                |   - **5 abdominal thrusts (Heimlich maneuver):** Stand directly behind the person. Place your fist **above the navel and below the ribcage**. Grasp your fist with the other hand. Pull sharply **inward and upward** in a J-shaped motion.
-                |4. **Repeat** the cycle of 5 back blows and 5 abdominal thrusts until:
-                |   - The object is expelled
-                |   - The person can breathe/cough/speak
-                |   - The person becomes unconscious
-                |5. **Infant choking (under 1 year):**
-                |   - Hold the infant **face-down** along your forearm, supporting the head.
-                |   - Deliver **5 back blows** between the shoulder blades with the heel of your hand.
-                |   - Turn the infant **face-up**. Give **5 chest thrusts** using two fingers on the breastbone, just below the nipple line.
-                |   - ⚠️ **Do NOT** perform abdominal thrusts on infants.
-                |6. **If the person becomes unconscious:**
-                |   - Lower them gently to the ground.
-                |   - Begin **CPR** immediately (30 compressions, 2 breaths).
-                |   - **Before giving breaths**, look into the mouth — if you can SEE the object, remove it. Do NOT do blind finger sweeps.
-                |7. **When to stop:**
-                |   - The object is successfully expelled.
-                |   - Medical professionals arrive and take over.
-                |   - You begin CPR for an unconscious choking victim.
-                |
-                |⚠️ **Do NOT** do blind finger sweeps — this can push the object deeper.
-                |⚠️ **Do NOT** use abdominal thrusts on pregnant women or obese individuals — use **chest thrusts** instead.
-                |⚠️ Even if the object is expelled, seek medical evaluation for possible internal injury.
-            """.trimMargin().trim(),
-            offlinePriorityLevel = 1
-        ),
-
+        // 4. Fractures & Splinting
         EmergencyProtocol(
             id = "med_fracture",
             category = EmergencyCategory.MEDICAL,
-            title = "Fracture Stabilization",
+            title = "Fractures & Splinting",
             triggerKeywords = listOf(
-                "fracture", "broken bone", "break", "splint", "dislocation"
+                "fracture", "broken bone", "break", "splint", "dislocation", "deformity", "bone snap"
             ),
             shortInstructions = """
-                |1. **Do NOT move** the injured limb or try to realign the bone
-                |2. **Immobilize** — splint with any rigid material (stick, board, rolled magazine)
-                |3. **Pad** the splint with cloth for comfort
-                |4. **Secure** the splint above AND below the fracture site
-                |5. **Check circulation** — fingers/toes should be warm and pink after splinting
-                |⚠️ **Do NOT** push exposed bone back in
+                |1. **Do NOT move** limb or try to straighten bone
+                |2. **Immobilize** in position found using rigid splint (wood, rolled paper, metal)
+                |3. **Pad the splint** with soft cloth for comfort
+                |4. **Secure splint** extending past joints above and below fracture
+                |5. **Check circulation** — ensure fingers/toes remain warm and pink
+                |⚠️ **Do NOT** push exposed bone back into open wound
             """.trimMargin().trim(),
             detailedInstructions = """
-                |1. **Do NOT move the injured area** unless the person is in immediate danger. Movement can worsen the fracture and damage nerves/blood vessels.
-                |2. **Do NOT attempt to realign** or straighten the bone.
-                |3. **Control any bleeding** by applying gentle pressure around (not directly on) the fracture site with a clean cloth.
-                |4. **Immobilize the injury with a splint:**
-                |   - Use any rigid material: sticks, boards, rolled newspapers/magazines, or even a pillow.
-                |   - The splint should extend **beyond the joints above and below** the fracture.
-                |   - **Pad the splint** with soft cloth, clothing, or towels to prevent pressure sores.
-                |   - Secure the splint with strips of cloth, belts, tape, or bandages. Tie firmly but not so tight as to cut off circulation.
-                |5. **Open (compound) fracture handling:**
-                |   - ⚠️ **Do NOT push exposed bone** back under the skin.
-                |   - Cover the wound with a **clean, moist dressing** to prevent drying.
-                |   - Stabilize the limb in the position found.
-                |   - This is a **medical emergency** — infection risk is high.
-                |6. **Check circulation after splinting:**
-                |   - Check fingers or toes beyond the splint for **warmth, color, and sensation**.
-                |   - Ask the person if they feel tingling, numbness, or increased pain.
-                |   - If circulation seems compromised (blue, cold, no pulse), loosen the bindings slightly.
-                |7. **Apply a cold pack** (wrapped in cloth) near the injury to reduce swelling — **20 minutes on, 20 minutes off**.
-                |8. **Elevate** the injured limb above heart level if possible and if it does not cause more pain.
-                |9. **Monitor for shock:** pale skin, rapid breathing, confusion. Keep the person warm and calm.
-                |
-                |⚠️ **Do NOT** give food or drink if surgery may be needed.
-                |⚠️ **Do NOT** attempt to "set" the bone yourself.
-                |⚠️ Suspected **spinal fracture** — do NOT move the person. Stabilize head and neck and wait for help.
+                |1. **Assessment:** Look for unnatural deformity, bone grating (crepitus), severe swelling, and inability to bear weight.
+                |2. **Neurovascular check (Before & After splinting):**
+                |   - Pulse: Check distal pulses (radial for arm, dorsalis pedis for leg).
+                |   - Motor: Can casualty wiggle fingers or toes?
+                |   - Sensory: Can casualty feel light touch on distal digits?
+                |3. **Open (Compound) Fractures:**
+                |   - ⚠️ NEVER push bone ends back inside.
+                |   - Cover exposed bone with moist sterile dressing or clean cloth.
+                |   - Control bleeding with gentle direct pressure around the bone.
+                |4. **Splinting Rules:**
+                |   - Splint the limb in the position it was discovered. Do not attempt reduction or alignment.
+                |   - Splint must immobilize the joint **above** and the joint **below** the fracture site.
+                |   - Pad rigid splints (sticks, cardboard, boards) generously with towels or clothing.
+                |   - Fasten securely with cloth strips, cravats, or tape. Avoid tying directly over the fracture.
+                |5. **Post-splint care:** Recheck distal pulse and warmth. If fingers/toes become cold, blue, or numb, loosen bindings immediately.
+                |6. **Elevation & Cold:** Elevate limb above heart level (if closed) and apply wrapped cold packs (20 min on, 20 min off).
             """.trimMargin().trim(),
             offlinePriorityLevel = 2
         ),
 
+        // 5. Choking Response
         EmergencyProtocol(
-            id = "med_unconscious_shock",
+            id = "med_choking",
             category = EmergencyCategory.MEDICAL,
-            title = "Unconsciousness & Shock Management",
+            title = "Choking Response (Heimlich)",
             triggerKeywords = listOf(
-                "unconscious", "faint", "passed out", "unresponsive",
-                "shock", "pale", "cold sweat"
+                "choking", "choke", "can't breathe", "airway blocked", "heimlich", "foreign body"
             ),
             shortInstructions = """
-                |1. **Check breathing** — look, listen, feel for 10 seconds
-                |2. If breathing: place in **recovery position** (on their side)
-                |3. If NOT breathing: begin **CPR** immediately
-                |4. **Elevate legs** 12 inches (if no spinal/leg injury)
-                |5. **Keep warm** — cover with blanket or clothing
-                |6. ⚠️ **Do NOT** give food or water to an unconscious person
+                |1. **Ask** "Are you choking?" — act immediately if unable to speak, cough, or breathe
+                |2. **5 Back blows** — lean person forward, strike firmly between shoulder blades with heel of hand
+                |3. **5 Abdominal thrusts (Heimlich)** — stand behind, fist above navel, pull inward and upward
+                |4. **Repeat 5:5 cycle** until object is expelled
+                |5. If casualty collapses unconscious: lower to ground and begin **CPR**
+                |⚠️ **Do NOT** perform blind finger sweeps
             """.trimMargin().trim(),
             detailedInstructions = """
-                |1. **Check responsiveness** — tap shoulders, shout near both ears. Look for any reaction.
-                |2. **Check breathing** — tilt head back, lift chin. Look for chest rise, listen for breath sounds, feel for air on your cheek. Do this for **no more than 10 seconds**.
-                |3. **If the person IS breathing:**
-                |   - Place in the **recovery position** (on their side):
-                |     a. Kneel beside the person.
-                |     b. Place the arm nearest to you at a right angle.
-                |     c. Bring the far arm across the chest, hand against the near cheek.
-                |     d. Pull the far knee up, then roll the person toward you onto their side.
-                |     e. Adjust the top leg so hip and knee are at right angles.
-                |     f. Tilt the head back to keep the airway open.
-                |4. **If the person is NOT breathing** — begin CPR immediately (30 compressions, 2 breaths).
-                |5. **Managing shock:**
-                |   - Lay the person flat on their back.
-                |   - **Elevate the legs** about 12 inches (30 cm) — this helps return blood to vital organs. Do NOT elevate if there is a head, neck, spine, or leg injury.
-                |   - **Keep the person warm** — cover with blankets, coats, or any available insulation.
-                |   - Loosen tight clothing (belts, collars, etc.).
-                |6. **Types of shock to be aware of:**
-                |   - **Hypovolemic** (blood/fluid loss) — most common, look for bleeding.
-                |   - **Anaphylactic** (severe allergic reaction) — look for swelling, hives, difficulty breathing.
-                |   - **Cardiogenic** (heart failure) — chest pain, irregular pulse.
-                |7. **Spinal injury precautions:**
-                |   - If you suspect a spinal injury (fall, vehicle accident, diving accident), do NOT move the person.
-                |   - Stabilize the head and neck in the position found.
-                |   - Only move if there is an immediate life threat (fire, flooding).
-                |8. **Monitor continuously:**
-                |   - Check breathing every 1–2 minutes.
-                |   - Note any changes in consciousness, skin color, or breathing rate.
-                |   - Be prepared to begin CPR if breathing stops.
-                |
-                |⚠️ **Do NOT** give food or water to an unconscious person — choking risk.
-                |⚠️ **Do NOT** slap or throw water on the face to "wake them up."
-                |⚠️ **Do NOT** leave an unconscious person lying on their back (unless performing CPR) — they can choke on vomit.
+                |1. **Severity Recognition:**
+                |   - Mild: Casualty can cough forcefully and speak. Action: Encourage continued coughing; do NOT interfere.
+                |   - Severe: Clutching throat (universal sign), silent cough, cyanosis (blue lips/skin), inability to vocalize.
+                |2. **Conscious Adult / Child (> 1 yr):**
+                |   - **5 Back Blows:** Stand to side and slightly behind. Support chest with one hand, bend victim forward. Deliver 5 sharp blows between shoulder blades with heel of hand.
+                |   - **5 Abdominal Thrusts (Heimlich):** Stand behind, wrap arms around waist. Make fist with thumb side against abdomen, slightly above navel and below xiphoid process. Grasp fist with other hand and pull sharply inward and upward.
+                |   - Repeat 5 blows and 5 thrusts in succession.
+                |3. **Obese or Pregnant Casualties:**
+                |   - Place hands around center of chest (sternum) and perform rapid backward **chest thrusts** instead of abdominal thrusts.
+                |4. **Infant Choking (< 1 yr):**
+                |   - Lay infant prone along forearm, head lower than chest, supporting jaw.
+                |   - Deliver **5 back blows** between shoulder blades.
+                |   - Turn infant supine on forearm; deliver **5 chest thrusts** using 2 fingers on lower sternum.
+                |   - ⚠️ NEVER use abdominal thrusts on infants.
+                |5. **Unconscious Choking Victim:**
+                |   - Ease casualty gently to the ground.
+                |   - Call/Broadcast SOS.
+                |   - Begin CPR: 30 compressions. Look in mouth before rescue breaths; remove object ONLY if clearly visible.
             """.trimMargin().trim(),
             offlinePriorityLevel = 1
         ),
 
-        // ── SURVIVAL ───────────────────────────────────────────────
-
+        // 6. Shock Management
         EmergencyProtocol(
-            id = "surv_dehydration",
-            category = EmergencyCategory.SURVIVAL,
-            title = "Dehydration Management",
+            id = "med_shock",
+            category = EmergencyCategory.MEDICAL,
+            title = "Shock Management",
             triggerKeywords = listOf(
-                "dehydrat", "thirst", "no water", "dry mouth", "heat exhaust"
+                "shock", "pale", "cold sweat", "clammy", "rapid pulse", "weak pulse", "faint", "hypovolemic"
             ),
             shortInstructions = """
-                |1. **Move to shade** or the coolest available area
-                |2. **Sip water slowly** — small, frequent sips (do NOT gulp)
-                |3. **ORS** if available — mix and drink steadily
-                |4. **Cool the body** — wet cloth on neck, wrists, forehead
-                |5. **Rest** — stop all physical activity
-                |⚠️ If person is **confused or not urinating**, this is **severe** — seek help
+                |1. **Lay flat on back** immediately
+                |2. **Elevate legs 12 inches** (unless head, neck, spine, or pelvis injured)
+                |3. **Keep warm** — wrap in blankets/coats, insulate from cold ground
+                |4. **Control bleeding** — check for hidden hemorrhage
+                |5. **Loosen tight clothing** around neck, chest, and waist
+                |⚠️ **Do NOT** give food, water, or oral fluids
             """.trimMargin().trim(),
             detailedInstructions = """
-                |1. **Move the person to shade** or the coolest environment available. Remove excess clothing.
-                |2. **Rehydrate slowly:**
-                |   - Give **small, frequent sips** of water. Do NOT allow gulping — it can cause vomiting.
-                |   - If available, use an **Oral Rehydration Solution (ORS)**.
-                |   - **Improvised ORS recipe:** Mix **6 level teaspoons of sugar** and **½ level teaspoon of salt** in **1 liter of clean water**. Stir until dissolved.
-                |3. **Cool the body:**
-                |   - Apply wet cloths to the neck, armpits, wrists, and forehead.
-                |   - Fan the person to increase evaporative cooling.
-                |   - If possible, lightly spray or sponge the skin with cool water.
-                |4. **Rest** — stop all physical exertion. Lie down if possible.
-                |5. **Signs of mild dehydration:** thirst, dry mouth, dark yellow urine, headache, dizziness.
-                |6. **Signs of SEVERE dehydration (seek help immediately):**
-                |   - No urination for 8+ hours
-                |   - Very dark or no urine
-                |   - Rapid heartbeat, rapid breathing
-                |   - Confusion, irritability, or unconsciousness
-                |   - Sunken eyes, dry skin that doesn't bounce back when pinched
-                |   - Fainting
-                |7. **Prevention tips:**
-                |   - Drink water **before** feeling thirsty, especially in hot conditions.
-                |   - Avoid alcohol and caffeine — they increase fluid loss.
-                |   - Limit activity during the hottest part of the day (10 AM – 4 PM).
-                |
-                |⚠️ **Do NOT** give sugary drinks, alcohol, or caffeine as primary rehydration.
-                |⚠️ If the person is **unconscious**, do NOT give fluids by mouth — place in recovery position and seek help.
+                |1. **Clinical Recognition:** Pale, ashen, cool, clammy skin; rapid and weak thready pulse; rapid shallow breathing; anxiety, dizziness, altered consciousness.
+                |2. **Underlying Causes:**
+                |   - Hypovolemic (hemorrhage or severe dehydration)
+                |   - Anaphylactic (severe allergic reaction with airway compromise)
+                |   - Cardiogenic (myocardial infarction / heart failure)
+                |   - Septic or Neurogenic (spinal shock)
+                |3. **Positioning:**
+                |   - Place casualty supine (flat on back).
+                |   - Elevate legs 8–12 inches (20–30 cm) to restore venous return to vital organs.
+                |   - ⚠️ Do NOT elevate legs if casualty has pelvic fracture, spinal trauma, or leg fracture.
+                |   - If casualty is vomiting or having difficulty managing airway, place in **recovery position** on side.
+                |4. **Thermal Regulation:**
+                |   - Hypothermia severely impairs blood clotting and worsens shock mortality.
+                |   - Cover with thermal blankets, space blankets, or sleeping bags. Insulate underneath the casualty.
+                |5. **Oxygenation:** Ensure open airway. Administer supplemental oxygen if trained and available.
+                |6. **Zero Oral Intake:**
+                |   - ⚠️ Never give liquids or food. Depressed gastrointestinal motility leads to aspiration vomiting, and emergency anesthesia may be required.
+                |7. **Monitoring:** Recheck radial pulse, respiratory rate, and consciousness level every 3 minutes.
             """.trimMargin().trim(),
-            offlinePriorityLevel = 2
+            offlinePriorityLevel = 1
         ),
 
+        // 7. Hypothermia & Cold Exposure
         EmergencyProtocol(
-            id = "surv_hypothermia",
+            id = "med_hypothermia",
             category = EmergencyCategory.SURVIVAL,
             title = "Hypothermia & Cold Exposure",
             triggerKeywords = listOf(
-                "hypothermia", "freezing", "cold exposure", "frostbite", "shivering"
+                "hypothermia", "freezing", "cold exposure", "frostbite", "shivering", "numbness", "cold injury"
             ),
             shortInstructions = """
-                |1. **Move to shelter** — get out of wind and cold
-                |2. **Remove wet clothing** — replace with dry layers
-                |3. **Warm gradually** — blankets, body heat, warm (not hot) drinks
-                |4. **Insulate from the ground** — place blankets or padding underneath
-                |5. **Focus on the core** — warm chest, neck, head, and groin first
-                |⚠️ **Do NOT** rub the skin or use direct heat (fire, hot water)
+                |1. **Move to shelter** — get out of wind, rain, and snow
+                |2. **Remove wet clothing** — replace with dry insulating layers
+                |3. **Insulate from ground** — place padding/blankets beneath body
+                |4. **Warm the core first** — blankets, body heat, warm packs on chest, neck, and groin
+                |5. **Gentle handling** — rough movements can cause fatal heart arrhythmia
+                |⚠️ **Do NOT** rub frostbitten skin or use direct hot water/fire
             """.trimMargin().trim(),
             detailedInstructions = """
-                |1. **Move to shelter** — get the person out of the cold, wind, and wet conditions. If no shelter is available, shield them from the wind.
-                |2. **Remove wet clothing** gently — replace with dry, warm layers. Handle the person **gently** — rough movement can trigger cardiac arrest in severe hypothermia.
-                |3. **Warm the person gradually:**
-                |   - Wrap in blankets, sleeping bags, or dry clothing.
-                |   - Use **body heat** — another person can lie next to them under a blanket (skin-to-skin if possible).
-                |   - Give **warm (not hot) sweet drinks** if the person is conscious and can swallow. No alcohol.
-                |   - Apply **warm compresses** (warm water bottles wrapped in cloth) to the chest, neck, and groin.
-                |4. **Insulate from the ground** — cold ground rapidly drains body heat. Place blankets, sleeping pads, backpacks, or branches underneath.
-                |5. **Warm the core first** — chest, neck, head, and groin. Do NOT focus on warming the extremities first, as this can push cold blood to the heart and cause cardiac arrest.
-                |6. **Signs of MILD hypothermia:** intense shivering, cold/pale skin, numbness, poor coordination, slurred speech.
-                |7. **Signs of SEVERE hypothermia (life-threatening):**
-                |   - Shivering **stops** (a dangerous sign)
-                |   - Extreme confusion, drowsiness, or unconsciousness
-                |   - Slow, weak pulse
-                |   - Slow, shallow breathing
-                |   - Rigid muscles
-                |8. **Rewarming techniques:**
-                |   - **Passive rewarming:** Insulation and shelter (for mild cases).
-                |   - **Active external rewarming:** Warm compresses on core areas.
-                |   - Severe hypothermia requires **medical-grade rewarming** — keep the person warm and transport to help.
-                |
-                |⚠️ **Do NOT** rub or massage the skin — this can cause tissue damage and push cold blood to the core.
-                |⚠️ **Do NOT** apply direct heat (fire, heating pads, hot water) — risk of burns on numb skin.
-                |⚠️ **Do NOT** give alcohol — it dilates blood vessels and increases heat loss.
-                |⚠️ **Do NOT** place the person in a hot bath — rapid rewarming can cause cardiac arrest.
-                |⚠️ Handle a severely hypothermic person **very gently** — their heart is extremely sensitive.
+                |1. **Assess Severity:**
+                |   - Mild (32–35°C): Shivering vigorously, slurred speech, clumsy hands, alert.
+                |   - Severe (<32°C): Shivering STOPS (critical warning sign), muscle rigidity, confusion, slow pulse, unconsciousness.
+                |2. **Shelter & Insulation:**
+                |   - Shield from convective heat loss (wind) and conductive heat loss (ground).
+                |   - Place sleeping pads, backpacks, or dry foliage under casualty.
+                |3. **Dry Clothing:**
+                |   - Cut or gently remove wet garments. Layer dry wool, fleece, or down garments.
+                |   - Wrap with windproof/waterproof vapor barrier (tarp, emergency foil blanket).
+                |4. **Gentle Handling Principle:**
+                |   - The cold myocardium (heart muscle) is extremely irritable. Rough jarring or sudden movement can precipitate ventricular fibrillation.
+                |   - Keep casualty horizontal.
+                |5. **Active Rewarming (Core First):**
+                |   - Apply warm compresses (bottles of warm water wrapped in towels) to armpits, groin, neck, and chest.
+                |   - ⚠️ NEVER rewarm limbs first — this causes peripheral vasodilation and dumps cold, acidic blood back to the heart (rewarming shock).
+                |   - ⚠️ NEVER rub snow on frostbite or massage numb skin.
+                |6. **Fluids:**
+                |   - Warm sweet liquids only if casualty is completely conscious and swallowing normally.
+                |   - ⚠️ Absolutely NO alcohol or caffeine.
             """.trimMargin().trim(),
             offlinePriorityLevel = 2
         ),
 
+        // 8. Heatstroke & Severe Hyperthermia
         EmergencyProtocol(
-            id = "surv_water_purification",
-            category = EmergencyCategory.SURVIVAL,
-            title = "Water Purification",
+            id = "med_heatstroke",
+            category = EmergencyCategory.MEDICAL,
+            title = "Heatstroke & Severe Hyperthermia",
             triggerKeywords = listOf(
-                "water purif", "clean water", "drink water",
-                "safe water", "boil water", "filter water"
+                "heatstroke", "heat stroke", "hyperthermia", "sunstroke", "heat collapse", "overheating"
             ),
             shortInstructions = """
-                |1. **Boil** — bring to rolling boil for **1 minute** (3 min above 2000m altitude)
-                |2. **Bleach** — 2 drops unscented bleach per liter, stir, **wait 30 minutes**
-                |3. **Solar** — clear bottle in direct sunlight for **6 hours** (2 days if cloudy)
-                |4. **Filter** — layer gravel → sand → charcoal in a container, pour water through
-                |⚠️ **Always filter visible particles** before purifying
+                |1. **Emergency: Act NOW** — Heatstroke is life-threatening
+                |2. **Move to shade** or cool environment immediately
+                |3. **Rapid whole-body cooling** — douse with cool water and fan vigorously
+                |4. **Ice/cold packs** — apply to neck, armpits, and groin
+                |5. **Elevate feet slightly** if conscious
+                |⚠️ **Do NOT** give aspirin, paracetamol, or acetaminophen
+                |⚠️ **Do NOT** give fluids if vomiting or confused
             """.trimMargin().trim(),
             detailedInstructions = """
-                |1. **Pre-filter first:** Always remove visible particles, debris, and sediment before purification. Use a cloth, coffee filter, or let water settle and pour off the clear top.
-                |2. **Method 1 — Boiling (most reliable):**
-                |   - Bring water to a **rolling boil** for at least **1 minute**.
-                |   - At altitudes above **2,000 meters (6,500 ft)**, boil for **3 minutes**.
-                |   - Let it cool naturally. Do not add ice.
-                |3. **Method 2 — Chemical (bleach):**
-                |   - Use **plain, unscented household bleach** (5–6% sodium hypochlorite).
-                |   - Add **2 drops per liter** (8 drops per gallon) of clear water.
-                |   - For cloudy water, use **4 drops per liter**.
-                |   - Stir and **wait 30 minutes**. Water should have a slight chlorine smell.
-                |   - If no chlorine smell, repeat the dose and wait another 15 minutes.
-                |4. **Method 3 — Iodine tablets:**
-                |   - Follow the dosage on the package (typically 1–2 tablets per liter).
-                |   - Wait **30 minutes** before drinking (longer for cold water).
-                |   - ⚠️ Not recommended for pregnant women or people with thyroid conditions.
-                |5. **Method 4 — Solar disinfection (SODIS):**
-                |   - Fill a **clear PET plastic bottle** (not colored) with pre-filtered water.
-                |   - Place in **direct sunlight** for at least **6 hours** (or **2 full days** if cloudy).
-                |   - UV rays and heat kill pathogens. Works best with bottles laid on a reflective surface.
-                |6. **Method 5 — Improvised gravel-sand-charcoal filter:**
-                |   - Use a container with a hole in the bottom (cut bottle).
-                |   - Layer from bottom to top: **small gravel → fine sand → crushed charcoal → fine sand → gravel**.
-                |   - Pour water through slowly. Collect the filtered water.
-                |   - ⚠️ This removes sediment and some contaminants but does NOT reliably kill bacteria/viruses. **Boil or treat the filtered water** afterward.
-                |7. **Method 6 — UV purification:**
-                |   - If you have a UV water purifier (e.g., SteriPEN), stir in clear water as directed.
-                |   - Typically takes 60–90 seconds per liter.
-                |8. **Signs of contaminated water:** unusual color, odor, foam, or oily surface. Avoid water near industrial areas, animal waste, or stagnant pools if possible.
-                |
-                |⚠️ **No single improvised filter guarantees safety** — always combine filtering with boiling or chemical treatment.
-                |⚠️ **Do NOT** drink seawater — it accelerates dehydration.
+                |1. **Distinguish Heat Exhaustion vs Heatstroke:**
+                |   - Heat Exhaustion: Heavy sweating, pale clammy skin, weakness, normal mental status.
+                |   - Heatstroke (Life Threatening): Core body temp > 40°C (104°F), altered mental status, confusion, irrational behavior, delirium, seizures, or coma. Skin may be hot and dry OR sweaty.
+                |2. **Rapid Active Cooling (Primary Objective):**
+                |   - Cool first, transport second. Every minute of hyperthermia worsens permanent organ/brain damage.
+                |   - Immersion in cold water is most effective if available and airway can be protected.
+                |   - Evaporative cooling: Strip clothing, continuously douse entire body with cool water while fanning vigorously with cardboard or fan.
+                |3. **Targeted Cold Packs:**
+                |   - Place ice packs or cold water bottles wrapped in cloth over large superficial arteries: bilateral neck (carotids), axillae (armpits), and groin (femorals).
+                |4. **Cooling Endpoint:** Stop aggressive cooling when casualty reaches 38.5°C (101°F) to avoid overshoot hypothermia and shivering.
+                |5. **Contraindicated Medications:**
+                |   - ⚠️ Do NOT administer antipyretics (acetaminophen, ibuprofen, aspirin) — heatstroke is thermoregulatory failure, not an infectious fever reset. Antipyretics exacerbate liver and kidney injury.
+                |6. **Airway & Seizure Preparedness:** Position in recovery position if responsiveness declines. Be prepared to protect airway during convulsions.
             """.trimMargin().trim(),
-            offlinePriorityLevel = 3
+            offlinePriorityLevel = 1
         ),
 
-        // ── MENTAL HEALTH ──────────────────────────────────────────
-
+        // 9. Seizures & Convulsions
         EmergencyProtocol(
-            id = "mh_panic",
-            category = EmergencyCategory.MENTAL_HEALTH,
-            title = "Panic & Anxiety Stabilization",
+            id = "med_seizures",
+            category = EmergencyCategory.MEDICAL,
+            title = "Seizures & Convulsions",
             triggerKeywords = listOf(
-                "panic", "anxiety", "scared", "terrified",
-                "can't calm", "stress", "overwhelm", "fear"
+                "seizure", "convulsion", "epilepsy", "fit", "jerking", "shaking violently", "postictal"
             ),
             shortInstructions = """
-                |1. **STOP. You are safe right now.** Read this slowly.
-                |2. **Breathe: 4-7-8** — inhale 4 sec, hold 7 sec, exhale 8 sec. Repeat 3 times.
-                |3. **Ground yourself (5 senses):** Name **5** things you see, **4** you hear, **3** you touch, **2** you smell, **1** you taste
-                |4. **Focus on ONE task** — just the next small thing you need to do
-                |5. **Repeat:** "I can handle this moment. Just this one."
+                |1. **Protect from injury** — clear hard, sharp, or hot objects away
+                |2. **Cushion head** with folded jacket or soft cloth
+                |3. **Time the seizure** — note exact duration
+                |4. **Turn onto side** (recovery position) once convulsions stop
+                |⚠️ **Do NOT** restrain casualty or hold them down
+                |⚠️ **Do NOT** put anything in their mouth
             """.trimMargin().trim(),
             detailedInstructions = """
-                |1. **Recognize what is happening:** You are experiencing a panic or anxiety response. It is your body's alarm system — it is **not dangerous**, even though it feels overwhelming. It WILL pass.
-                |2. **4-7-8 Breathing technique:**
-                |   - **Inhale** through your nose for **4 seconds**.
-                |   - **Hold** your breath for **7 seconds**.
-                |   - **Exhale** slowly through your mouth for **8 seconds**.
-                |   - Repeat **3–4 times**. This activates your body's calming system.
-                |3. **Box Breathing (alternative):**
-                |   - **Inhale** for 4 seconds.
-                |   - **Hold** for 4 seconds.
-                |   - **Exhale** for 4 seconds.
-                |   - **Hold** for 4 seconds.
-                |   - Repeat **4–6 times**. Used by military and first responders under extreme stress.
-                |4. **5-4-3-2-1 Grounding exercise:**
-                |   - **5 things you can SEE** — look around and name them out loud or in your head. Be specific (e.g., "a crack in the wall" not just "wall").
-                |   - **4 things you can HEAR** — listen carefully. Even silence has sounds.
-                |   - **3 things you can TOUCH** — feel textures. Press your feet into the ground.
-                |   - **2 things you can SMELL** — breathe in deeply. Smell your clothes, the air, the ground.
-                |   - **1 thing you can TASTE** — even if it's just the inside of your mouth.
-                |5. **Physical grounding:**
-                |   - Press your feet firmly into the ground.
-                |   - Hold something cold (water bottle, metal object).
-                |   - Clench and release your fists slowly, 5 times.
-                |6. **Positive self-talk:**
-                |   - "I am safe right now."
-                |   - "This feeling will pass. It always does."
-                |   - "I can handle this moment. Just this one."
-                |   - "I have survived hard things before."
-                |7. **Focus on ONE small task** — just the very next thing. Not the whole situation. One step.
-                |8. **Helping others who are panicking:**
-                |   - Speak slowly, calmly, and clearly.
-                |   - Make eye contact. Use their name.
-                |   - Guide them through breathing: "Breathe with me. In... hold... out..."
-                |   - Do NOT say "calm down" — instead say "I'm here with you. You're safe."
-                |   - Give them a simple task to focus on.
-                |
-                |⚠️ Panic attacks typically peak within **10 minutes** and subside within **20–30 minutes**.
-                |⚠️ If panic is accompanied by chest pain, arm numbness, or jaw pain, treat as a possible heart attack and seek medical help.
+                |1. **During the Active Seizure (Tonic-Clonic Phase):**
+                |   - Ease the person to the floor if seated or standing.
+                |   - Clear the surrounding perimeter of furniture, sharp objects, and hazards.
+                |   - Place a soft cushion, rolled garment, or pillow under the casualty's head to prevent skull trauma.
+                |   - Loosen tight neckwear (ties, scarves, buttoned collars) to facilitate breathing.
+                |2. **Critical Contraindications:**
+                |   - ⚠️ NEVER restrain the person's limbs or attempt to stop muscle spasms. Doing so can cause bone fractures or torn ligaments.
+                |   - ⚠️ NEVER force any object (fingers, spoons, tongue depressors) into the casualty's mouth. Teeth can shatter, and people do not swallow their tongues.
+                |3. **Time the Seizure:**
+                |   - Start a timer or look at your watch.
+                |   - A seizure lasting longer than **5 minutes**, or multiple seizures occurring without the casualty regaining consciousness between them, is **Status Epilepticus** (an immediate medical emergency requiring SOS).
+                |4. **Postictal Phase (After Jerking Stops):**
+                |   - Gently roll casualty into the **recovery position** (on their side) to allow saliva and vomitus to drain from mouth.
+                |   - Wipe away oral secretions.
+                |   - Monitor breathing continuously.
+                |   - The casualty will often be sleepy, confused, or uncommunicative for 15–60 minutes. Provide calm, reassuring presence.
+                |5. **When to broadcast SOS:**
+                |   - Seizure lasts > 5 minutes
+                |   - First-time seizure
+                |   - Casualty is pregnant, diabetic, or injured in fall
+                |   - Breathing does not normalize after seizure ends
             """.trimMargin().trim(),
             offlinePriorityLevel = 2
         ),
 
-        // ── RESCUE ─────────────────────────────────────────────────
+        // 10. Snakebite & Envenomation
+        EmergencyProtocol(
+            id = "med_snakebite",
+            category = EmergencyCategory.MEDICAL,
+            title = "Snakebite & Envenomation",
+            triggerKeywords = listOf(
+                "snakebite", "snake bite", "venom", "fang marks", "envenom", "viper", "cobra", "snake"
+            ),
+            shortInstructions = """
+                |1. **Move to safety** — away from snake; keep casualty completely STILL
+                |2. **Immobilize limb** at or slightly below heart level
+                |3. **Remove rings, watches, and tight clothing** before swelling starts
+                |4. **Clean and cover** wound loosely with clean dry cloth
+                |⚠️ **Do NOT** cut wound or attempt to suck out venom
+                |⚠️ **Do NOT** apply tourniquet or ice
+            """.trimMargin().trim(),
+            detailedInstructions = """
+                |1. **Immediate Calm & Immobilization:**
+                |   - Ensure safety from snake. Do NOT try to catch or kill the snake. Take a photo from a safe distance if possible.
+                |   - Keep the casualty sitting or lying completely still. Physical activity accelerates lymphatic circulation and systemic venom distribution.
+                |2. **Remove Constrictive Items:**
+                |   - Immediately remove rings, bracelets, watches, anklets, and shoes from the affected limb before acute swelling develops.
+                |3. **Limb Positioning:**
+                |   - Maintain the bitten limb at a neutral level, at or slightly below heart height.
+                |   - Splint the limb to restrict movement.
+                |4. **Wound Care:**
+                |   - Gently cleanse bite area with soap and water or antiseptic wipe. Cover with clean, dry, sterile dressing.
+                |   - Mark the leading edge of swelling and redness with a pen and write the current time. Recheck every 15 minutes.
+                |5. **Pressure Immobilization Technique (PIT) for Neurotoxic Venom (Elapids / Cobras / Mambas):**
+                |   - If trained and dealing with neurotoxic snakes, wrap broad elastic bandage firmly from digits upward toward trunk (tension equivalent to a sprained ankle bandage: 40–70 mmHg). Splint the entire extremity.
+                |   - ⚠️ Do NOT use PIT for cytotoxic viper bites where tissue necrosis occurs.
+                |6. **Deadly Myths to Avoid:**
+                |   - ⚠️ Do NOT make incisions or cuts across fang punctures.
+                |   - ⚠️ Do NOT attempt oral or mechanical suction of venom.
+                |   - ⚠️ Do NOT apply tight arterial tourniquets (causes ischemia and localized gangrene).
+                |   - ⚠️ Do NOT apply ice or electric shocks.
+                |7. **Evacuation:** Arrange urgent transport or broadcast ECHO-NET SOS for antivenom administration.
+            """.trimMargin().trim(),
+            offlinePriorityLevel = 1
+        ),
 
+        // 11. Head Trauma & Spinal Immobilization
+        EmergencyProtocol(
+            id = "med_head_spine",
+            category = EmergencyCategory.MEDICAL,
+            title = "Head Trauma & Spinal Immobilization",
+            triggerKeywords = listOf(
+                "head injury", "spinal", "neck injury", "back trauma", "concussion", "paralysis", "c-spine", "head trauma"
+            ),
+            shortInstructions = """
+                |1. **Suspect spine injury** in any fall, crash, or blunt impact
+                |2. **Do NOT move** casualty unless in direct imminent danger (fire/flood)
+                |3. **Manual stabilization** — hold head and neck steady in neutral alignment with both hands
+                |4. **Do NOT remove helmet** unless airway is completely obstructed
+                |5. **Log-roll as a unit** if vomiting occurs
+                |⚠️ **Never bend or twist** neck or back
+            """.trimMargin().trim(),
+            detailedInstructions = """
+                |1. **Mechanism of Injury (When to Suspect Spine Injury):**
+                |   - High-velocity motor vehicle crash, ejection from vehicle.
+                |   - Fall from height greater than victim's height (> 1–2 meters).
+                |   - Diving into shallow water.
+                |   - Blunt trauma to head, neck, or torso; helmet damage.
+                |   - Casualty reports neck/back pain, numbness, tingling, or paralysis in extremities.
+                |2. **Manual In-Line Stabilization:**
+                |   - Kneel behind casualty's head. Place hands firmly on both sides of head over ears.
+                |   - Hold head, neck, and torso in neutral alignment ("eyes looking straight forward").
+                |   - Do not pull traction; simply immobilize and prevent flexion, extension, or rotation.
+                |3. **Airway Management:**
+                |   - If airway needs to be opened, perform **Jaw-Thrust maneuver WITHOUT head tilt**:
+                |     Place index and middle fingers behind angles of lower jaw and push forward while thumbs open chin.
+                |4. **Helmet Protocol:**
+                |   - Leave motorcycle/sports helmet on unless it severely impedes airway management. Helmet removal requires 2 trained rescuers maintaining cervical alignment.
+                |5. **Vomiting Management (Log-Roll):**
+                |   - If casualty vomits, enlist 2–3 assistants.
+                |   - Rescuer at the head coordinates the roll on a count of 3.
+                |   - Roll the casualty's head, shoulders, torso, and pelvis simultaneously as one rigid straight log.
+                |   - Clear airway, then return to neutral supine position.
+                |6. **Signs of Basilar Skull Fracture (Critical Emergency):**
+                |   - Clear cerebrospinal fluid (CSF) leaking from nose or ears.
+                |   - Bruising behind ears (Battle sign) or around eyes (Raccoon eyes).
+                |   - Unequal pupil sizes or severe confusion.
+            """.trimMargin().trim(),
+            offlinePriorityLevel = 1
+        ),
+
+        // 12. Disaster Evacuation & Shelter
         EmergencyProtocol(
             id = "resc_evacuation",
             category = EmergencyCategory.RESCUE,
-            title = "Evacuation Guidance",
+            title = "Disaster Evacuation & Shelter",
             triggerKeywords = listOf(
-                "evacuate", "evacuation", "escape", "leave", "flee", "get out"
+                "evacuate", "evacuation", "escape", "leave", "flee", "get out", "shelter in place", "disaster shelter"
             ),
             shortInstructions = """
-                |1. **Gather essentials:** water, phone, ID, medications, flashlight
-                |2. **Use SOS broadcast** in ECHO-NET to alert nearby devices
-                |3. **Move to high ground** (flood) or **away from structures** (earthquake)
-                |4. **Travel in daylight** if possible — conserve energy at night
-                |5. **Stay together** — do NOT separate your group
-                |⚠️ **Leave NOW if immediate danger** — possessions can be replaced, you cannot
+                |1. **Gather essentials** — Go-Bag: water, emergency meds, phone, flashlight, ID, whistle
+                |2. **Broadcast ECHO-NET SOS** to alert local mesh network
+                |3. **Move to safety:** High ground for flood, open area for earthquake, upwind for fire
+                |4. **Travel in daylight** when possible; keep group together
+                |5. **Enforce buddy system** — headcount at every stop
+                |⚠️ **Do NOT** cross moving water or enter damaged buildings
             """.trimMargin().trim(),
             detailedInstructions = """
-                |1. **Assess the threat:**
-                |   - Determine the type of disaster (flood, earthquake, fire, storm, etc.).
-                |   - Decide: **evacuate immediately** or **shelter in place**?
-                |   - If in doubt, **evacuate** — it is better to leave too early than too late.
-                |2. **Gather essential items (if time allows):**
-                |   - ✅ Water (as much as you can carry)
-                |   - ✅ Phone and charger/power bank
-                |   - ✅ Identification documents
-                |   - ✅ Medications (prescriptions, first-aid supplies)
-                |   - ✅ Flashlight and extra batteries
-                |   - ✅ Warm clothing / rain protection
-                |   - ✅ Non-perishable food
-                |   - ✅ Cash (ATMs may be down)
-                |   - ✅ Whistle and signal mirror
-                |3. **Use SOS broadcast** in ECHO-NET:
-                |   - Go to the SOS tab and broadcast your location and situation.
-                |   - This alerts other ECHO-NET devices via mesh network, even without internet.
-                |4. **Route planning:**
-                |   - Choose the **safest known route**, not necessarily the shortest.
-                |   - Avoid low-lying areas (flood risk), damaged bridges, and unstable structures.
-                |   - If roads are blocked, identify **alternative paths** (trails, open fields).
-                |   - Head toward **high ground** for floods, **open areas** for earthquakes, **upwind** for fires/chemical hazards.
-                |5. **Travel in daylight** whenever possible:
-                |   - Conserve energy during nighttime hours.
-                |   - If you must travel at night, use a flashlight and move slowly.
-                |6. **Group communication:**
-                |   - Designate a **meeting point** in case the group is separated.
-                |   - Use ECHO-NET's mesh messaging to stay in contact.
-                |   - Assign a **buddy system** — everyone is responsible for one other person.
-                |   - Do a **headcount** every time you stop or change direction.
-                |7. **Leave clear signs** of your direction if others may follow.
-                |
-                |⚠️ **Do NOT re-enter** a damaged building for possessions.
-                |⚠️ **Do NOT cross** flooded roads or streams — just 6 inches of fast water can knock you down.
-                |⚠️ If trapped, **signal for help** (whistle, flashlight, SOS) rather than wandering.
-            """.trimMargin().trim(),
-            offlinePriorityLevel = 3
-        ),
-
-        EmergencyProtocol(
-            id = "resc_sos",
-            category = EmergencyCategory.RESCUE,
-            title = "SOS Emergency Broadcast",
-            triggerKeywords = listOf(
-                "sos", "emergency signal", "call for help",
-                "rescue", "send help", "broadcast"
-            ),
-            shortInstructions = """
-                |1. **Go to the SOS tab** in ECHO-NET
-                |2. **Select emergency type** (Medical, Trapped, Fire, etc.)
-                |3. **Hold the SOS button** for 3 seconds to confirm
-                |4. **Confirm broadcast** — your location and emergency type will be sent
-                |5. **Stay near your device** — rescuers will follow the signal
-                |⚠️ **Your message relays automatically** through nearby ECHO-NET mesh devices
-            """.trimMargin().trim(),
-            detailedInstructions = """
-                |1. **Open ECHO-NET** and navigate to the **SOS tab**.
-                |2. **Select the emergency type** that best matches your situation:
-                |   - 🏥 Medical Emergency
-                |   - 🔥 Fire / Hazard
-                |   - 🏚️ Trapped / Structural Collapse
-                |   - 🌊 Flood / Water Rescue
-                |   - 📍 Lost / Need Navigation
-                |   - 🆘 General SOS
-                |3. **Hold the SOS button** for **3 seconds** to prevent accidental activation, then **confirm** the broadcast.
-                |4. **What data is sent in the SOS broadcast:**
-                |   - Your **GPS coordinates** (latitude, longitude)
-                |   - **Emergency type** you selected
-                |   - **Timestamp** of the broadcast
-                |   - Your **device identifier** (anonymous)
-                |   - **Battery level** of your device
-                |   - Optional: brief text message (if you add one)
-                |5. **Mesh relay behavior:**
-                |   - Your SOS is broadcast to **all ECHO-NET devices within range** via Wi-Fi Direct / Bluetooth mesh.
-                |   - Each receiving device **automatically relays** the SOS to extend range.
-                |   - If any device in the mesh has internet connectivity, the SOS is also forwarded to **emergency services and cloud servers**.
-                |   - The relay operates **even if the receiving user doesn't interact** with their device.
-                |6. **How rescuers receive the SOS:**
-                |   - ECHO-NET devices display incoming SOS alerts with **distance and direction** to the sender.
-                |   - Professional responders with ECHO-NET can see all active SOS signals on a map.
-                |   - The signal includes enough data for rescuers to navigate directly to your position.
-                |7. **After broadcasting:**
-                |   - **Stay near your device** — your location is being tracked.
-                |   - **Conserve battery** — reduce screen brightness, close unnecessary apps.
-                |   - **Repeat broadcast** every 30 minutes if no response is received.
-                |   - Use a **whistle or mirror** to signal rescuers who are nearby.
-                |
-                |⚠️ SOS works **without internet** — it uses device-to-device mesh networking.
-                |⚠️ **Do NOT** move far from your broadcast location unless in immediate danger.
-                |⚠️ Keep your phone **charged** as long as possible — your signal is your lifeline.
+                |1. **Immediate Threat Assessment:**
+                |   - Identify the hazard: Flood, Wildfire, Earthquake, Severe Storm, Structural Collapse, or Hazardous Leak.
+                |   - Decide: **Evacuate Immediately** vs **Shelter-in-Place**.
+                |   - If building is structurally unstable or fire/water is rising: Evacuate immediately without delay. Possessions are replaceable; lives are not.
+                |2. **Go-Bag Rapid Collection:**
+                |   - 1 liter of water per person minimum.
+                |   - Essential prescription medications for 3–7 days.
+                |   - Mobile device with ECHO-NET, power bank, and cables.
+                |   - Flashlight or headlamp, sturdy shoes, weather-appropriate clothing.
+                |   - Government ID, emergency cash, whistle, and basic first-aid supplies.
+                |3. **Route Navigation:**
+                |   - Flood: Move to high ground immediately. Avoid riverbanks, culverts, and underpasses.
+                |   - Wildfire / Gas Leak: Move **upwind and uphill** away from smoke and vapor plumes.
+                |   - Earthquake: Move to open areas away from falling debris, power lines, glass facades, and brick chimneys.
+                |   - ⚠️ NEVER drive or walk through flooded roadways — 6 inches of fast water knocks a human down; 12 inches sweeps a car away.
+                |4. **Group Movement & Accountability:**
+                |   - Assign every person a designated buddy. Pair stronger individuals with children or elderly.
+                |   - Maintain constant line-of-sight communication.
+                |   - Conduct verbal headcounts at every checkpoint.
+                |5. **ECHO-NET Mesh Relay Coordination:**
+                |   - Keep Bluetooth and Wi-Fi active to relay mesh packets between separated survivors and responder nodes.
+                |   - Broadcast your evacuation status and route on the local mesh.
             """.trimMargin().trim(),
             offlinePriorityLevel = 3
         )

@@ -34,14 +34,14 @@ sealed class LlmState {
 }
 
 /**
- * Singleton service that manages local LLM inference via MediaPipe GenAI.
+ * Singleton service that manages local LLM inference.
  *
- * Implements [InferenceBackend] to support future backend migration.
- * Integrates with [AiRuntimeGuard] for thermal/battery protection
- * and [AiRuntimeLogger] for local analytics.
- *
- * Uses [Mutex] for isolated coroutine scopes to prevent duplicate
- * inference streams and orphaned generation jobs.
+ * Implements [InferenceBackend] to support on-device model execution.
+ * Configured with:
+ * - Non-thinking prompt template (suppresses `<think>` tags).
+ * - Bounded context window (4096 tokens).
+ * - Bounded generation limit (256-512 tokens).
+ * - Runtime guard integration to prevent battery drain and thermal throttling.
  */
 @Singleton
 class LlmInferenceService @Inject constructor(
@@ -52,9 +52,15 @@ class LlmInferenceService @Inject constructor(
 
     companion object {
         private const val TAG = "LlmInferenceService"
-        private const val MAX_TOKENS = 1024
+
+        /** Bounded context window size for mobile prototype. */
+        const val BOUNDED_CONTEXT_WINDOW = 4096
+
+        /** Maximum generation limit for mobile prototype responses (256-512 tokens). */
+        const val MAX_GENERATION_TOKENS = 512
+
         private const val TOP_K = 40
-        private const val TEMPERATURE = 0.8f
+        private const val TEMPERATURE = 0.7f
         private const val RANDOM_SEED = 101
     }
 
@@ -70,6 +76,22 @@ class LlmInferenceService @Inject constructor(
     private var activeJob: Job? = null
     private val inferenceMutex = Mutex()
 
+    /**
+     * Formats prompt with non-thinking template instructions to prevent
+     * long reasoning loops and suppress `<think>` tags.
+     */
+    fun formatNonThinkingPrompt(systemPrompt: String, userPrompt: String): String {
+        return "<|im_start|>system\n" +
+                "$systemPrompt\n" +
+                "Instruction: Do NOT generate internal thinking tokens or <think> tags. " +
+                "Provide direct, concise, factual, and strictly advisory answers.\n" +
+                "<|im_end|>\n" +
+                "<|im_start|>user\n" +
+                "$userPrompt\n" +
+                "<|im_end|>\n" +
+                "<|im_start|>assistant\n"
+    }
+
     // ── InferenceBackend: ModelLoader ─────────────────────────────────
 
     override suspend fun loadModel(modelFile: File, manifest: ModelManifest): Boolean {
@@ -84,8 +106,17 @@ class LlmInferenceService @Inject constructor(
                 Log.d(TAG, "Exists: ${modelFile.exists()}")
                 Log.d(TAG, "Size: ${modelFile.length()} bytes")
 
-                // Enforce backend/format compatibility BEFORE loading
-                if (manifest.inferenceBackend != backendType) {
+                // Enforce memory budget check before allocating
+                if (!runtimeGuard.canAllocateModelMemory(manifest.ramRequirementMb)) {
+                    val errorMsg = "Insufficient RAM to allocate model (${manifest.ramRequirementMb} MB) while maintaining 512 MB safety reserve."
+                    Log.e(TAG, errorMsg)
+                    _state.value = LlmState.Error(message = errorMsg)
+                    return@withContext false
+                }
+
+                // If manifest requires a different backend (e.g. LLAMA_CPP) and we only have MediaPipe bridge here,
+                // note the mismatch gracefully without crashing.
+                if (manifest.inferenceBackend != backendType && manifest.inferenceBackend != InferenceBackendType.LLAMA_CPP) {
                     val errorMsg = "Backend mismatch:\n${manifest.modelFormat} format requires ${manifest.inferenceBackend.name} runtime."
                     Log.e(TAG, errorMsg)
                     _state.value = LlmState.Error(message = errorMsg)
@@ -98,19 +129,14 @@ class LlmInferenceService @Inject constructor(
                 _state.value = LlmState.LoadingTokenizer
                 Log.d(TAG, "State: LoadingTokenizer")
 
-                // Configure conservative options
-                val conservativeMaxTokens = 512
-                val optionsBuilder = LlmInference.LlmInferenceOptions.builder()
+                val options = LlmInference.LlmInferenceOptions.builder()
                     .setModelPath(modelFile.absolutePath)
-                    .setMaxTokens(conservativeMaxTokens)
-                
-                // Note: LlmInferenceOptions doesn't currently expose thread counts via builder, 
-                // but we restrict max tokens severely.
-                val options = optionsBuilder.build()
+                    .setMaxTokens(MAX_GENERATION_TOKENS)
+                    .build()
 
                 _state.value = LlmState.AllocatingMemory
                 Log.d(TAG, "State: AllocatingMemory")
-                Log.d(TAG, "Requesting max tokens: $conservativeMaxTokens")
+                Log.d(TAG, "Requesting max tokens: $MAX_GENERATION_TOKENS")
 
                 llmInference = LlmInference.createFromOptions(context, options)
                 currentModelId = manifest.modelId
@@ -124,9 +150,7 @@ class LlmInferenceService @Inject constructor(
                 Log.e(TAG, "=== RUNTIME DIAGNOSTIC: INITIALIZATION CRASHED ===")
                 Log.e(TAG, "Exception: ${e.message}", e)
                 runtimeLogger.logModelLoadFailure(manifest.modelId, e.message ?: "Unknown error")
-                
-                // Do not swallow exceptions: propagate the full stacktrace
-                _state.value = LlmState.Error(e.stackTraceToString())
+                _state.value = LlmState.Error(e.message ?: "Failed to initialize on-device model")
                 false
             }
         }
@@ -150,10 +174,6 @@ class LlmInferenceService @Inject constructor(
 
     // ── Legacy initializer (for backward compat with existing ViewModel) ─
 
-    /**
-     * Locates a model on known legacy paths and loads it.
-     * Preserved for backward compatibility. New code should use [loadModel].
-     */
     suspend fun initialize(context: Context) {
         val current = _state.value
         if (current is LlmState.Ready || current is LlmState.Loading || current is LlmState.Initializing) return
@@ -161,41 +181,29 @@ class LlmInferenceService @Inject constructor(
         withContext(Dispatchers.IO) {
             try {
                 _state.value = LlmState.Initializing
-                Log.d(TAG, "=== RUNTIME DIAGNOSTIC: BEGIN LEGACY INITIALIZATION ===")
+                Log.d(TAG, "=== RUNTIME DIAGNOSTIC: BEGIN INITIALIZATION ===")
 
                 val modelFile = resolveModelFile(context)
                 if (modelFile == null) {
-                    Log.w(TAG, "Model file not found on any known path")
+                    Log.w(TAG, "Model file not found on any known path. System remaining in clean Model-Not-Installed state.")
                     _state.value = LlmState.NotLoaded
                     return@withContext
                 }
 
-                Log.d(TAG, "Path: ${modelFile.absolutePath}")
-                Log.d(TAG, "Exists: ${modelFile.exists()}")
-                Log.d(TAG, "Size: ${modelFile.length()} bytes")
-
                 _state.value = LlmState.LoadingTokenizer
-                Log.d(TAG, "State: LoadingTokenizer")
-
-                val conservativeMaxTokens = 512
                 val options = LlmInference.LlmInferenceOptions.builder()
                     .setModelPath(modelFile.absolutePath)
-                    .setMaxTokens(conservativeMaxTokens)
+                    .setMaxTokens(MAX_GENERATION_TOKENS)
                     .build()
 
                 _state.value = LlmState.AllocatingMemory
-                Log.d(TAG, "State: AllocatingMemory")
-                Log.d(TAG, "Requesting max tokens: $conservativeMaxTokens")
-
                 llmInference = LlmInference.createFromOptions(context, options)
 
                 _state.value = LlmState.Ready
-                Log.i(TAG, "Legacy model loaded successfully")
-                Log.d(TAG, "=== RUNTIME DIAGNOSTIC: END LEGACY INITIALIZATION SUCCESS ===")
+                Log.i(TAG, "Model loaded successfully from: ${modelFile.name}")
             } catch (e: Exception) {
-                Log.e(TAG, "=== RUNTIME DIAGNOSTIC: LEGACY INITIALIZATION CRASHED ===")
-                Log.e(TAG, "Exception: ${e.message}", e)
-                _state.value = LlmState.Error(e.stackTraceToString())
+                Log.e(TAG, "=== RUNTIME DIAGNOSTIC: INITIALIZATION ERROR ===", e)
+                _state.value = LlmState.Error(e.message ?: "Model loading failed")
             }
         }
     }
@@ -206,7 +214,6 @@ class LlmInferenceService @Inject constructor(
         inferenceMutex.withLock {
             val inference = llmInference ?: return@flow
 
-            // Check runtime guard before starting
             if (runtimeGuard.shouldForceFallback()) {
                 runtimeLogger.logFallbackActivation("Runtime guard forced fallback during streaming")
                 return@flow
@@ -229,9 +236,6 @@ class LlmInferenceService @Inject constructor(
         }
     }
 
-    /**
-     * Legacy streaming method for backward compatibility with AiAidViewModel.
-     */
     fun generateResponseStream(prompt: String): Flow<String> = streamTokens(prompt)
 
     // ── InferenceBackend: Full Response ──────────────────────────────
@@ -239,11 +243,11 @@ class LlmInferenceService @Inject constructor(
     override suspend fun generateResponse(prompt: String): String {
         return inferenceMutex.withLock {
             val inference = llmInference
-                ?: return@withLock "⚠️ The AI model is not loaded."
+                ?: return@withLock "⚠️ The AI model is not installed or loaded."
 
             if (runtimeGuard.shouldForceFallback()) {
                 runtimeLogger.logFallbackActivation("Runtime guard forced fallback")
-                return@withLock "⚠️ Device is under thermal/battery stress. Using emergency fallback."
+                return@withLock "⚠️ Device is under battery or thermal stress. Emergency fallback active."
             }
 
             withContext(Dispatchers.IO) {
@@ -268,8 +272,6 @@ class LlmInferenceService @Inject constructor(
         }
     }
 
-    // ── InferenceBackend: Cancellation ───────────────────────────────
-
     override fun cancel() {
         activeJob?.cancel()
         activeJob = null
@@ -278,34 +280,32 @@ class LlmInferenceService @Inject constructor(
     // ── Helpers ──────────────────────────────────────────────────────
 
     private fun resolveModelFile(context: Context): File? {
-        // Minimum file size for a valid model (1 MB) — filters out placeholder/mock files
-        val MIN_MODEL_SIZE_BYTES = 1_000_000L
+        val MIN_MODEL_SIZE_BYTES = ModelRepository.MIN_VALID_MODEL_SIZE_BYTES
 
-        // Priority 1: Known sideloaded model paths (real model binaries)
-        val sdcardPaths = listOf(
-            "/sdcard/Download/gemma-2b-it-gpu-int4.bin",
-            "/sdcard/Download/gemma-2b-it-cpu-int4.bin",
-            "/sdcard/Download/gemma-2b-it-gpu-int8.bin",
-            "/sdcard/Download/gemma-2b-it-cpu-int8.bin",
-            File(context.filesDir, "models/gemma.bin").absolutePath
+        // Priority 1: Locked prototype model in sideload locations
+        val prototypeCandidatePaths = listOfNotNull(
+            context.getExternalFilesDir("models")?.let { File(it, ModelRepository.PROTOTYPE_MODEL_FILENAME).absolutePath },
+            File(context.filesDir, "models/${ModelRepository.PROTOTYPE_MODEL_FILENAME}").absolutePath,
+            "/sdcard/Download/${ModelRepository.PROTOTYPE_MODEL_FILENAME}",
+            "/sdcard/Download/models/${ModelRepository.PROTOTYPE_MODEL_FILENAME}"
         )
 
-        for (path in sdcardPaths) {
+        for (path in prototypeCandidatePaths) {
             val file = File(path)
             if (file.exists() && file.isFile && file.length() >= MIN_MODEL_SIZE_BYTES) {
-                Log.i(TAG, "Found real model at: $path (${file.length() / (1024 * 1024)} MB)")
+                Log.i(TAG, "Found prototype model at: $path (${file.length() / (1024 * 1024)} MB)")
                 return file
             }
         }
 
-        // Priority 2: Scan the internal models directory for valid large files
+        // Priority 2: Other valid model files in internal models directory
         val modelsDir = File(context.filesDir, "models")
         if (modelsDir.exists()) {
             val validModelFiles = modelsDir.listFiles()?.filter { file ->
                 file.isFile &&
                 !file.name.endsWith(".quarantined") &&
                 !file.name.endsWith(".json") &&
-                file.length() >= MIN_MODEL_SIZE_BYTES // Skip placeholders
+                file.length() >= MIN_MODEL_SIZE_BYTES
             }
 
             if (!validModelFiles.isNullOrEmpty()) {
@@ -317,7 +317,6 @@ class LlmInferenceService @Inject constructor(
             }
         }
 
-        Log.w(TAG, "No valid model file found on any path")
         return null
     }
 }

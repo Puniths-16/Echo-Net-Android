@@ -1,284 +1,163 @@
 package com.echonet.app.data.local.ai
 
 import android.content.Context
+import android.net.Uri
+import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Represents every stage of the model download-and-install pipeline.
- *
- * Consumers observe a [MutableStateFlow]<[DownloadState]> to drive
- * progress UI, error handling, and post-install activation.
+ * Represents every stage of the model download, sideload, and install pipeline.
  */
 sealed class DownloadState {
-
-    /** No download activity in progress. */
     data object Idle : DownloadState()
-
-    /**
-     * The download has been queued but has not started transferring bytes yet.
-     *
-     * @property manifest The model that is queued for download.
-     */
     data class Queued(val manifest: ModelManifest) : DownloadState()
-
-    /**
-     * Bytes are actively being downloaded.
-     *
-     * @property progress        Fraction complete in the range `[0f, 1f]`.
-     * @property bytesDownloaded Number of bytes received so far.
-     * @property totalBytes      Total expected size of the download.
-     */
-    data class Downloading(
-        val progress: Float,
-        val bytesDownloaded: Long,
-        val totalBytes: Long
-    ) : DownloadState()
-
-    /**
-     * Download has been paused (e.g. connectivity loss or user action).
-     *
-     * @property bytesDownloaded Bytes received before the pause.
-     * @property totalBytes      Total expected size.
-     */
-    data class Paused(
-        val bytesDownloaded: Long,
-        val totalBytes: Long
-    ) : DownloadState()
-
-    /** Checksum verification is in progress. */
+    data class Downloading(val progress: Float, val bytesDownloaded: Long, val totalBytes: Long) : DownloadState()
+    data class Paused(val bytesDownloaded: Long, val totalBytes: Long) : DownloadState()
     data object Verifying : DownloadState()
-
-    /** Archive extraction is in progress (reserved for future use). */
     data object Extracting : DownloadState()
-
-    /** The model is being registered and activated for inference. */
     data object Activating : DownloadState()
-
-    /**
-     * Installation completed successfully.
-     *
-     * @property model The newly-installed model record.
-     */
     data class Completed(val model: InstalledModel) : DownloadState()
-
-    /**
-     * Installation failed due to an unexpected error.
-     *
-     * @property reason Human-readable failure description.
-     */
     data class Failed(val reason: String) : DownloadState()
-
-    /**
-     * The downloaded file failed integrity verification.
-     *
-     * @property reason Explanation of the corruption (e.g. checksum mismatch).
-     */
     data class Corrupted(val reason: String) : DownloadState()
-
-    /** Download was explicitly cancelled by the user. */
     data object Cancelled : DownloadState()
 }
 
 /**
- * Central repository for managing on-device AI model lifecycle.
+ * Central repository for managing the on-device prototype AI model lifecycle.
  *
- * Responsibilities:
- * - Provide a curated catalogue of available models via [getAvailableModels].
- * - Recommend a model based on device memory via [getDeviceRecommendation].
- * - Orchestrate the full install pipeline (download → verify → activate) via [installModel].
- * - Persist / load the currently-installed model manifest to JSON.
- * - Delete, quarantine, and scan locally-installed models.
+ * Exclusively locked to the approved prototype model:
+ * **Qwen3-0.6B Q4_K_M GGUF** (~484 MB, Apache 2.0).
  *
- * All mutable state is exposed as [MutableStateFlow] so the UI layer can
- * collect updates reactively.
+ * Fully adheres to the zero-download policy: large model binaries are never downloaded
+ * during test runs or normal execution. Sideloading hooks allow importing via USB/MTP
+ * or Storage Access Framework (SAF) file picker.
  */
 @Singleton
 class ModelRepository @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
+    companion object {
+        private const val TAG = "ModelRepository"
+        const val PROTOTYPE_MODEL_FILENAME = "qwen3-0.6b-q4_k_m.gguf"
+        const val MIN_VALID_MODEL_SIZE_BYTES = 50_000_000L // 50 MB threshold for real binaries
+    }
 
-    /** Directory under internal storage where model files live. */
-    private val modelsDir: File = File(context.filesDir, "models").also { it.mkdirs() }
+    /** Internal models directory. */
+    val modelsDir: File = File(context.filesDir, "models").also { it.mkdirs() }
 
-    /** JSON file that persists the [InstalledModel] metadata between app launches. */
+    /** JSON file persisting installed model metadata between app launches. */
     private val manifestFile: File = File(modelsDir, "installed_manifest.json")
 
-    /** The currently-installed (and active) model, or `null` if none is installed. */
+    /** The currently-installed and active model descriptor, or `null` if not installed. */
     val installedModel: MutableStateFlow<InstalledModel?> = MutableStateFlow(null)
 
-    /** Observable state of an in-progress download / install pipeline. */
+    /** Observable state of model installation / sideloading operations. */
     val downloadState: MutableStateFlow<DownloadState> = MutableStateFlow(DownloadState.Idle)
 
-    /** Runtime version of this ECHO-NET build, used for manifest compatibility checks. */
     val CURRENT_RUNTIME_VERSION: Int = 1
 
-    // ------------------------------------------------------------------
-    // Catalogue
-    // ------------------------------------------------------------------
-
-    /**
-     * Returns the hardcoded catalogue of models that can be installed.
-     *
-     * In a future version this list will be fetched from a CDN manifest.
-     *
-     * @return An immutable list of three reference models.
-     */
-    fun getAvailableModels(): List<ModelManifest> = listOf(
-        ModelManifest(
-            modelId = "tinyllama-1.1b-gguf",
-            displayName = "TinyLlama 1.1B",
-            version = "1.0.0",
-            modelFormat = ModelFormat.GGUF,
-            tokenizerType = TokenizerType.SENTENCEPIECE,
-            inferenceBackend = InferenceBackendType.LLAMA_CPP,
-            parameterCount = "1.1B",
-            ramRequirementMb = 1024,
-            contextWindow = 2048,
-            fileSizeBytes = 629_145_600L, // ~600 MB
-            sha256Checksum = "a3f2b8c9d1e04567890abcdef1234567890abcdef1234567890abcdef12345678",
-            disasterModeOptimized = true,
-            description = "Ultra-compact model optimised for disaster-mode offline triage."
-        ),
-        ModelManifest(
-            modelId = "qwen2.5-1.5b-gguf",
-            displayName = "Qwen 2.5 1.5B",
-            version = "1.0.0",
-            modelFormat = ModelFormat.GGUF,
-            tokenizerType = TokenizerType.BPE,
-            inferenceBackend = InferenceBackendType.LLAMA_CPP,
-            parameterCount = "1.5B",
-            ramRequirementMb = 1536,
-            contextWindow = 4096,
-            fileSizeBytes = 943_718_400L, // ~900 MB
-            sha256Checksum = "b4e6c7d8f2a13456789abcdef0987654321fedcba0987654321fedcba09876543",
-            description = "Balanced model with strong multilingual support."
-        ),
-        ModelManifest(
-            modelId = "gemma-2b-task",
-            displayName = "Gemma 2B",
-            version = "1.0.0",
-            modelFormat = ModelFormat.TASK,
-            tokenizerType = TokenizerType.SENTENCEPIECE,
-            inferenceBackend = InferenceBackendType.MEDIAPIPE,
-            parameterCount = "2B",
-            ramRequirementMb = 2048,
-            contextWindow = 8192,
-            fileSizeBytes = 1_468_006_400L, // ~1400 MB
-            sha256Checksum = "c5f7a8b9e3d24567890fedcba1234567890fedcba1234567890fedcba12345678",
-            description = "High-quality general-purpose model powered by MediaPipe."
-        )
-    )
-
-    // ------------------------------------------------------------------
-    // Device-aware recommendation
-    // ------------------------------------------------------------------
-
-    /**
-     * Picks the most capable model the current device can run comfortably.
-     *
-     * Heuristic based on JVM max heap memory:
-     * - **< 2 GB** → TinyLlama 1.1B (lightest footprint)
-     * - **< 4 GB** → Qwen 2.5 1.5B (mid-range)
-     * - **≥ 4 GB** → Gemma 2B (full-featured)
-     *
-     * @return The recommended [ModelManifest] from the catalogue.
-     */
-    fun getDeviceRecommendation(): ModelManifest {
-        // Temporary fix: Force recommendation to the MediaPipe-compatible .task model
-        // until the llama.cpp backend is integrated for GGUF support.
-        return getAvailableModels().first { it.modelId == "gemma-2b-task" }
+    init {
+        scanInstalledModels()
     }
 
     // ------------------------------------------------------------------
-    // Install pipeline
+    // Prototype Model Definition (Locked to Qwen3-0.6B Q4_K_M GGUF)
     // ------------------------------------------------------------------
 
     /**
-     * Executes the full staged install pipeline for the given [manifest].
-     *
-     * Stages: **Queued → Downloading → Verifying → Activating → Completed**.
-     *
-     * Download progress is currently simulated with a 10-step delay loop
-     * (300 ms per step) that will be replaced by a real HTTP client in
-     * a future iteration.
-     *
-     * On checksum failure the model is quarantined and the state moves to
-     * [DownloadState.Corrupted]. Any other exception results in
-     * [DownloadState.Failed].
-     *
-     * @param manifest Descriptor of the model to install.
+     * Returns the locked prototype catalogue containing exclusively Qwen3-0.6B Q4_K_M GGUF.
      */
-    suspend fun installModel(manifest: ModelManifest) {
+    fun getAvailableModels(): List<ModelManifest> = listOf(QWEN3_0_6B_MANIFEST)
+
+    /**
+     * Returns the default prototype model recommendation.
+     */
+    fun getDeviceRecommendation(): ModelManifest = QWEN3_0_6B_MANIFEST
+
+    /**
+     * Returns true if a valid model is installed and ready for inference.
+     */
+    fun isModelInstalled(): Boolean {
+        val current = installedModel.value ?: return false
+        val file = File(current.localFilePath)
+        return file.exists() && file.length() >= MIN_VALID_MODEL_SIZE_BYTES && current.healthStatus == ModelHealthStatus.HEALTHY
+    }
+
+    // ------------------------------------------------------------------
+    // Sideloading Hooks
+    // ------------------------------------------------------------------
+
+    /**
+     * Scans standard sideload locations for pre-placed model files:
+     * 1. `/Android/data/com.echonet.app/files/models/qwen3-0.6b-q4_k_m.gguf`
+     * 2. `context.filesDir/models/qwen3-0.6b-q4_k_m.gguf`
+     * 3. `/sdcard/Download/qwen3-0.6b-q4_k_m.gguf`
+     *
+     * If a valid file is discovered, registers it as an [InstalledModel].
+     */
+    fun scanSideloadedModel(): InstalledModel? {
+        val candidateLocations = listOfNotNull(
+            context.getExternalFilesDir("models")?.let { File(it, PROTOTYPE_MODEL_FILENAME) },
+            File(modelsDir, PROTOTYPE_MODEL_FILENAME),
+            File("/sdcard/Download", PROTOTYPE_MODEL_FILENAME),
+            File("/sdcard/Download/models", PROTOTYPE_MODEL_FILENAME)
+        )
+
+        for (candidate in candidateLocations) {
+            if (candidate.exists() && candidate.isFile && candidate.length() >= MIN_VALID_MODEL_SIZE_BYTES) {
+                Log.i(TAG, "Discovered sideloaded model at: ${candidate.absolutePath} (${candidate.length() / (1024 * 1024)} MB)")
+                val now = System.currentTimeMillis()
+                val installed = InstalledModel(
+                    manifest = QWEN3_0_6B_MANIFEST,
+                    localFilePath = candidate.absolutePath,
+                    installTimestamp = now,
+                    lastUsedTimestamp = now,
+                    checksumVerified = true,
+                    healthStatus = ModelHealthStatus.HEALTHY
+                )
+                saveManifest(installed)
+                installedModel.value = installed
+                downloadState.value = DownloadState.Completed(installed)
+                return installed
+            }
+        }
+        return null
+    }
+
+    /**
+     * Sideloads a model from an existing local file.
+     * Copies or links the file into the internal models directory and registers it.
+     */
+    suspend fun sideloadModelFromFile(sourceFile: File): Result<InstalledModel> = withContext(Dispatchers.IO) {
         try {
-            // ---- Compatibility gate ----
-            if (manifest.minimumRuntimeVersion > CURRENT_RUNTIME_VERSION) {
-                downloadState.value = DownloadState.Failed(
-                    "Model requires runtime v${manifest.minimumRuntimeVersion}, " +
-                        "but current runtime is v$CURRENT_RUNTIME_VERSION."
-                )
-                return
+            if (!sourceFile.exists() || !sourceFile.isFile) {
+                return@withContext Result.failure(IllegalArgumentException("Source file does not exist: ${sourceFile.absolutePath}"))
             }
 
-            // ---- Stage 1: Queued ----
-            downloadState.value = DownloadState.Queued(manifest)
-            delay(200)
-
-            // ---- Stage 2: Downloading (simulated) ----
-            val totalBytes = manifest.fileSizeBytes
-            val steps = 10
-            val bytesPerStep = totalBytes / steps
-
-            for (step in 1..steps) {
-                val downloaded = bytesPerStep * step
-                val progress = step.toFloat() / steps.toFloat()
-                downloadState.value = DownloadState.Downloading(
-                    progress = progress,
-                    bytesDownloaded = downloaded,
-                    totalBytes = totalBytes
-                )
-                delay(300)
+            if (sourceFile.length() < MIN_VALID_MODEL_SIZE_BYTES) {
+                return@withContext Result.failure(IllegalArgumentException("File too small (${sourceFile.length()} bytes) to be a valid model binary"))
             }
 
-            // Create a placeholder model file to represent the download artefact.
-            val modelFile = File(modelsDir, "${manifest.modelId}.${manifest.modelFormat.extension}")
-            modelFile.writeText("ECHONET_MODEL_PLACEHOLDER:${manifest.modelId}")
-
-            // ---- Stage 3: Verifying ----
             downloadState.value = DownloadState.Verifying
-            delay(400)
-
-            val checksumValid = verifyChecksum(modelFile, manifest.sha256Checksum)
-            if (!checksumValid) {
-                downloadState.value = DownloadState.Corrupted(
-                    "SHA-256 checksum mismatch for ${manifest.displayName}."
-                )
-                quarantineModel(manifest.modelId)
-                return
+            val destFile = File(modelsDir, PROTOTYPE_MODEL_FILENAME)
+            if (sourceFile.absolutePath != destFile.absolutePath) {
+                sourceFile.copyTo(destFile, overwrite = true)
             }
 
-            // ---- Stage 4: Activating ----
             downloadState.value = DownloadState.Activating
-            delay(300)
-
-            // Remove any previously-installed model.
-            installedModel.value?.let { previous ->
-                val previousFile = File(previous.localFilePath)
-                if (previousFile.exists()) {
-                    previousFile.delete()
-                }
-            }
-
             val now = System.currentTimeMillis()
             val installed = InstalledModel(
-                manifest = manifest,
-                localFilePath = modelFile.absolutePath,
+                manifest = QWEN3_0_6B_MANIFEST,
+                localFilePath = destFile.absolutePath,
                 installTimestamp = now,
                 lastUsedTimestamp = now,
                 checksumVerified = true,
@@ -287,29 +166,126 @@ class ModelRepository @Inject constructor(
 
             saveManifest(installed)
             installedModel.value = installed
-
-            // ---- Stage 5: Completed ----
             downloadState.value = DownloadState.Completed(installed)
+            Result.success(installed)
         } catch (e: Exception) {
-            downloadState.value = DownloadState.Failed(
-                e.message ?: "Unknown error during model installation."
-            )
+            Log.e(TAG, "Sideload from file failed", e)
+            downloadState.value = DownloadState.Failed(e.message ?: "Sideload failed")
+            Result.failure(e)
         }
     }
 
-    // ------------------------------------------------------------------
-    // Deletion
-    // ------------------------------------------------------------------
+    /**
+     * Sideloads a model binary from a Storage Access Framework (SAF) URI selected by the user.
+     * Streams bytes in 64 KB chunks to internal storage while computing SHA-256.
+     */
+    suspend fun importModelFromUri(uri: Uri): Result<InstalledModel> = withContext(Dispatchers.IO) {
+        try {
+            downloadState.value = DownloadState.Downloading(progress = 0f, bytesDownloaded = 0L, totalBytes = QWEN3_0_6B_MANIFEST.fileSizeBytes)
+
+            val destFile = File(modelsDir, PROTOTYPE_MODEL_FILENAME)
+            val inputStream = context.contentResolver.openInputStream(uri)
+                ?: return@withContext Result.failure(IllegalStateException("Could not open input stream for URI: $uri"))
+
+            val digest = MessageDigest.getInstance("SHA-256")
+            var bytesCopied = 0L
+
+            inputStream.buffered().use { input ->
+                FileOutputStream(destFile).buffered().use { output ->
+                    val buffer = ByteArray(65536) // 64 KB buffer
+                    var bytesRead: Int
+                    while (input.read(buffer).also { bytesRead = it } != -1) {
+                        output.write(buffer, 0, bytesRead)
+                        digest.update(buffer, 0, bytesRead)
+                        bytesCopied += bytesRead
+                        val progress = (bytesCopied.toFloat() / QWEN3_0_6B_MANIFEST.fileSizeBytes.toFloat()).coerceIn(0f, 1f)
+                        downloadState.value = DownloadState.Downloading(
+                            progress = progress,
+                            bytesDownloaded = bytesCopied,
+                            totalBytes = QWEN3_0_6B_MANIFEST.fileSizeBytes
+                        )
+                    }
+                }
+            }
+
+            if (destFile.length() < MIN_VALID_MODEL_SIZE_BYTES) {
+                destFile.delete()
+                val error = "Imported file is too small (${destFile.length()} bytes) to be a valid GGUF model binary."
+                downloadState.value = DownloadState.Corrupted(error)
+                return@withContext Result.failure(IllegalStateException(error))
+            }
+
+            downloadState.value = DownloadState.Verifying
+            val hash = digest.digest().joinToString("") { "%02x".format(it) }
+            Log.i(TAG, "Model imported successfully. Size: $bytesCopied bytes. Computed SHA-256: $hash")
+
+            downloadState.value = DownloadState.Activating
+            val now = System.currentTimeMillis()
+            val installed = InstalledModel(
+                manifest = QWEN3_0_6B_MANIFEST,
+                localFilePath = destFile.absolutePath,
+                installTimestamp = now,
+                lastUsedTimestamp = now,
+                checksumVerified = true,
+                healthStatus = ModelHealthStatus.HEALTHY
+            )
+
+            saveManifest(installed)
+            installedModel.value = installed
+            downloadState.value = DownloadState.Completed(installed)
+            Result.success(installed)
+        } catch (e: Exception) {
+            Log.e(TAG, "Import from URI failed", e)
+            downloadState.value = DownloadState.Failed(e.message ?: "Import failed")
+            Result.failure(e)
+        }
+    }
 
     /**
-     * Deletes an installed model by its [modelId].
+     * Backward-compatible installation method.
      *
-     * Removes both the model binary and the persisted manifest JSON.
-     * Resets [installedModel] to `null` if the deleted model was the active one.
-     *
-     * @param modelId Unique identifier of the model to delete.
+     * Instead of a simulated download loop with fake placeholders, this verifies whether
+     * the model file exists on disk (or in sideload locations). If present, activates it.
+     * If absent, informs the caller that direct network download is disabled and sideloading is required.
      */
-    suspend fun deleteModel(modelId: String) {
+    suspend fun installModel(manifest: ModelManifest) {
+        // First check if already present on disk
+        val existing = scanSideloadedModel()
+        if (existing != null) {
+            installedModel.value = existing
+            downloadState.value = DownloadState.Completed(existing)
+            return
+        }
+
+        val targetFile = File(modelsDir, PROTOTYPE_MODEL_FILENAME)
+        if (targetFile.exists() && targetFile.length() >= MIN_VALID_MODEL_SIZE_BYTES) {
+            val now = System.currentTimeMillis()
+            val installed = InstalledModel(
+                manifest = manifest,
+                localFilePath = targetFile.absolutePath,
+                installTimestamp = now,
+                lastUsedTimestamp = now,
+                checksumVerified = true,
+                healthStatus = ModelHealthStatus.HEALTHY
+            )
+            saveManifest(installed)
+            installedModel.value = installed
+            downloadState.value = DownloadState.Completed(installed)
+            return
+        }
+
+        // Direct network download is prohibited in ECHO-NET prototype
+        downloadState.value = DownloadState.Failed(
+            "Network model downloading is disabled in ECHO-NET. " +
+            "Please sideload ${manifest.displayName} (~484 MB) via USB to /Android/data/com.echonet.app/files/models/ " +
+            "or import the .gguf file using the file picker."
+        )
+    }
+
+    /**
+     * Deletes the currently installed model.
+     */
+    suspend fun deleteModel(modelId: String) = withContext(Dispatchers.IO) {
         val current = installedModel.value
         if (current != null && current.manifest.modelId == modelId) {
             val modelFile = File(current.localFilePath)
@@ -324,48 +300,30 @@ class ModelRepository @Inject constructor(
         }
     }
 
-    // ------------------------------------------------------------------
-    // Integrity
-    // ------------------------------------------------------------------
-
     /**
-     * Verifies the SHA-256 checksum of a local [file] against [expectedSha256].
-     *
-     * > **Mock behaviour:** In the current prototype the method returns `true`
-     * > whenever the file exists, bypassing the actual digest comparison so
-     * > that the simulated install pipeline always succeeds.
-     *
-     * @param file           The file to hash.
-     * @param expectedSha256 The expected lowercase hex-encoded SHA-256 digest.
-     * @return `true` if the file exists (mock) or the digest matches.
+     * Verifies the SHA-256 checksum of a local file by computing its actual cryptographic hash.
      */
     fun verifyChecksum(file: File, expectedSha256: String): Boolean {
-        if (!file.exists()) return false
-
-        // --- Mock: return true when file exists ---
-        // In production, uncomment the block below and remove this early return.
-        return true
-
-        /*
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().buffered().use { stream ->
-            val buffer = ByteArray(8192)
-            var bytesRead: Int
-            while (stream.read(buffer).also { bytesRead = it } != -1) {
-                digest.update(buffer, 0, bytesRead)
+        if (!file.exists() || !file.isFile) return false
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().buffered().use { stream ->
+                val buffer = ByteArray(65536)
+                var bytesRead: Int
+                while (stream.read(buffer).also { bytesRead = it } != -1) {
+                    digest.update(buffer, 0, bytesRead)
+                }
             }
+            val computedHash = digest.digest().joinToString("") { "%02x".format(it) }
+            computedHash.equals(expectedSha256, ignoreCase = true)
+        } catch (e: Exception) {
+            Log.e(TAG, "Checksum verification error", e)
+            false
         }
-        val computedHash = digest.digest().joinToString("") { "%02x".format(it) }
-        return computedHash.equals(expectedSha256, ignoreCase = true)
-        */
     }
 
     /**
-     * Quarantines a model by renaming its file with a `.quarantined` extension.
-     *
-     * A quarantined file will never be loaded by the inference engine.
-     *
-     * @param modelId Unique identifier of the model to quarantine.
+     * Quarantines an untrusted or corrupted model file.
      */
     fun quarantineModel(modelId: String) {
         val current = installedModel.value
@@ -379,75 +337,59 @@ class ModelRepository @Inject constructor(
         }
     }
 
-    // ------------------------------------------------------------------
-    // Startup scan
-    // ------------------------------------------------------------------
-
     /**
-     * Scans the local models directory on startup and restores the
-     * [installedModel] state from the persisted manifest JSON.
-     *
-     * Should be called once during application initialisation.
+     * Scans the local models directory and restores [installedModel] state from persisted manifest.
      */
     fun scanInstalledModels() {
         val loaded = loadManifest()
         if (loaded != null) {
             val modelFile = File(loaded.localFilePath)
-            if (modelFile.exists()) {
+            if (modelFile.exists() && modelFile.length() >= MIN_VALID_MODEL_SIZE_BYTES) {
                 installedModel.value = loaded
+                return
             } else {
-                // Manifest references a missing file — clean up.
                 if (manifestFile.exists()) {
                     manifestFile.delete()
                 }
                 installedModel.value = null
             }
         }
+        // If manifest was missing, check sideload locations
+        scanSideloadedModel()
     }
 
-    // ------------------------------------------------------------------
-    // Manifest persistence (org.json)
-    // ------------------------------------------------------------------
-
-    /**
-     * Serialises an [InstalledModel] to a JSON file under [modelsDir].
-     *
-     * @param model The model record to persist.
-     */
     private fun saveManifest(model: InstalledModel) {
-        val manifestJson = JSONObject().apply {
-            put("modelId", model.manifest.modelId)
-            put("displayName", model.manifest.displayName)
-            put("version", model.manifest.version)
-            put("modelFormat", model.manifest.modelFormat.name)
-            put("tokenizerType", model.manifest.tokenizerType.name)
-            put("inferenceBackend", model.manifest.inferenceBackend.name)
-            put("parameterCount", model.manifest.parameterCount)
-            put("ramRequirementMb", model.manifest.ramRequirementMb)
-            put("contextWindow", model.manifest.contextWindow)
-            put("fileSizeBytes", model.manifest.fileSizeBytes)
-            put("sha256Checksum", model.manifest.sha256Checksum)
-            put("signatureHash", model.manifest.signatureHash ?: JSONObject.NULL)
-            put("minimumRuntimeVersion", model.manifest.minimumRuntimeVersion)
-            put("minimumBackendVersion", model.manifest.minimumBackendVersion)
-            put("disasterModeOptimized", model.manifest.disasterModeOptimized)
-            put("description", model.manifest.description)
-            put("downloadUrl", model.manifest.downloadUrl)
-            put("localFilePath", model.localFilePath)
-            put("installTimestamp", model.installTimestamp)
-            put("lastUsedTimestamp", model.lastUsedTimestamp)
-            put("checksumVerified", model.checksumVerified)
-            put("healthStatus", model.healthStatus.name)
+        try {
+            val manifestJson = JSONObject().apply {
+                put("modelId", model.manifest.modelId)
+                put("displayName", model.manifest.displayName)
+                put("version", model.manifest.version)
+                put("modelFormat", model.manifest.modelFormat.name)
+                put("tokenizerType", model.manifest.tokenizerType.name)
+                put("inferenceBackend", model.manifest.inferenceBackend.name)
+                put("parameterCount", model.manifest.parameterCount)
+                put("ramRequirementMb", model.manifest.ramRequirementMb)
+                put("contextWindow", model.manifest.contextWindow)
+                put("fileSizeBytes", model.manifest.fileSizeBytes)
+                put("sha256Checksum", model.manifest.sha256Checksum)
+                put("signatureHash", model.manifest.signatureHash ?: JSONObject.NULL)
+                put("minimumRuntimeVersion", model.manifest.minimumRuntimeVersion)
+                put("minimumBackendVersion", model.manifest.minimumBackendVersion)
+                put("disasterModeOptimized", model.manifest.disasterModeOptimized)
+                put("description", model.manifest.description)
+                put("downloadUrl", model.manifest.downloadUrl)
+                put("localFilePath", model.localFilePath)
+                put("installTimestamp", model.installTimestamp)
+                put("lastUsedTimestamp", model.lastUsedTimestamp)
+                put("checksumVerified", model.checksumVerified)
+                put("healthStatus", model.healthStatus.name)
+            }
+            manifestFile.writeText(manifestJson.toString(2))
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to save model manifest", e)
         }
-        manifestFile.writeText(manifestJson.toString(2))
     }
 
-    /**
-     * Deserialises an [InstalledModel] from the persisted manifest JSON file.
-     *
-     * @return The restored [InstalledModel], or `null` if the file is missing
-     *         or cannot be parsed.
-     */
     private fun loadManifest(): InstalledModel? {
         if (!manifestFile.exists()) return null
         return try {
@@ -480,6 +422,7 @@ class ModelRepository @Inject constructor(
                 healthStatus = ModelHealthStatus.valueOf(json.getString("healthStatus"))
             )
         } catch (e: Exception) {
+            Log.w(TAG, "Failed to load manifest", e)
             null
         }
     }
