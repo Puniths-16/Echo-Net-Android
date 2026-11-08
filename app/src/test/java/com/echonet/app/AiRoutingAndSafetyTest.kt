@@ -282,4 +282,87 @@ class AiRoutingAndSafetyTest {
         assertEquals(15, AiRuntimeGuard.LOW_BATTERY_THRESHOLD)
         assertEquals(5, AiRuntimeGuard.CRITICAL_BATTERY_THRESHOLD)
     }
+
+    // ─────────────────────────────────────────────────────────────────
+    // 6. Remediation Tests: Broadened Regexes, Magic Bytes & Conversational Keywords
+    // ─────────────────────────────────────────────────────────────────
+
+    @Test
+    fun testBroadenedResponderAndEtaScrubbing() {
+        val responder1 = "Officer Dave is coming to help you."
+        val scrubbed1 = safetyFilter.scrubHallucinations(responder1)
+        assertFalse(scrubbed1.contains("Officer Dave"))
+        assertTrue(scrubbed1.contains("[Specific responder identity redacted"))
+
+        val responder2 = "Paramedic Jane is on the way immediately."
+        val scrubbed2 = safetyFilter.scrubHallucinations(responder2)
+        assertFalse(scrubbed2.contains("Paramedic Jane"))
+        assertTrue(scrubbed2.contains("[Specific responder identity redacted"))
+
+        val eta1 = "Rescuers arriving in 5 mins."
+        val scrubbedEta1 = safetyFilter.scrubHallucinations(eta1)
+        assertFalse(scrubbedEta1.contains("arriving in 5 mins"))
+        assertTrue(scrubbedEta1.contains("[Simulated arrival time redacted"))
+
+        val eta2 = "Estimated arrival in 10 minutes."
+        val scrubbedEta2 = safetyFilter.scrubHallucinations(eta2)
+        assertFalse(scrubbedEta2.contains("arrival in 10 minutes"))
+        assertTrue(scrubbedEta2.contains("[Simulated arrival time redacted"))
+    }
+
+    @Test
+    fun testBroadenedCoordinateAndCertaintyScrubbing() {
+        val coord1 = "Go to lat 37.7749 to find the shelter."
+        val scrubbedCoord1 = safetyFilter.scrubHallucinations(coord1)
+        assertFalse(scrubbedCoord1.contains("37.7749"))
+        assertTrue(scrubbedCoord1.contains("[Coordinates redacted"))
+
+        val coord2 = "Shelter coordinates: -122.4194."
+        val scrubbedCoord2 = safetyFilter.scrubHallucinations(coord2)
+        assertFalse(scrubbedCoord2.contains("-122.4194"))
+        assertTrue(scrubbedCoord2.contains("[Coordinates redacted"))
+
+        val certainty1 = "Take this and you will be 100% cured."
+        val scrubbedCert1 = safetyFilter.scrubHallucinations(certainty1)
+        assertFalse(scrubbedCert1.contains("100% cured"))
+        assertTrue(scrubbedCert1.contains("[Clinical certainty claim redacted"))
+
+        val certainty2 = "This treatment is guaranteed cure for snakebite."
+        val scrubbedCert2 = safetyFilter.scrubHallucinations(certainty2)
+        assertFalse(scrubbedCert2.contains("guaranteed cure"))
+        assertTrue(scrubbedCert2.contains("[Clinical certainty claim redacted"))
+    }
+
+    @Test
+    fun testGgufHeaderValidationRejectsCorruptedFile() {
+        val nonGgufFile = File.createTempFile("fake_model", ".bin")
+        val ggufFile = File.createTempFile("valid_gguf", ".bin")
+        try {
+            // Write random non-GGUF bytes
+            nonGgufFile.writeBytes(byteArrayOf(0x00, 0x01, 0x02, 0x03, 0x04))
+            assertFalse(ModelRepository.verifyGgufHeader(nonGgufFile))
+
+            // Write valid GGUF magic bytes (0x47, 0x47, 0x55, 0x46)
+            ggufFile.writeBytes(byteArrayOf(0x47, 0x47, 0x55, 0x46, 0x01, 0x00, 0x00, 0x00))
+            assertTrue(ModelRepository.verifyGgufHeader(ggufFile))
+        } finally {
+            nonGgufFile.delete()
+            ggufFile.delete()
+        }
+    }
+
+    @Test
+    fun testConversationalKeywordsDoNotTriggerFalseEmergencyProtocols() {
+        val everydayPhrases = listOf(
+            "Can I take a water break?",
+            "The road is cut off by fallen trees",
+            "Does this bandage fit well?",
+            "Should I leave the knife in place?"
+        )
+
+        for (phrase in everydayPhrases) {
+            val eval = fallbackEngine.evaluate(phrase, disasterMode = true)
+            assertNull("Conversational query '$phrase' should not trigger emergency protocol", eval)
+        }
+    }
 }

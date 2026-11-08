@@ -49,6 +49,50 @@ class ModelRepository @Inject constructor(
         private const val TAG = "ModelRepository"
         const val PROTOTYPE_MODEL_FILENAME = "qwen3-0.6b-q4_k_m.gguf"
         const val MIN_VALID_MODEL_SIZE_BYTES = 50_000_000L // 50 MB threshold for real binaries
+
+        /**
+         * Verifies that the candidate file starts with GGUF magic bytes:
+         * 0x47, 0x47, 0x55, 0x46 (ASCII "GGUF").
+         */
+        fun verifyGgufHeader(file: File): Boolean {
+            if (!file.exists() || !file.isFile || file.length() < 4) return false
+            return try {
+                file.inputStream().use { stream ->
+                    val magic = ByteArray(4)
+                    val read = stream.read(magic)
+                    read == 4 &&
+                        magic[0] == 0x47.toByte() &&
+                        magic[1] == 0x47.toByte() &&
+                        magic[2] == 0x55.toByte() &&
+                        magic[3] == 0x46.toByte()
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "GGUF magic bytes check failed", e)
+                false
+            }
+        }
+
+        /**
+         * Verifies the SHA-256 checksum of a local file by computing its actual cryptographic hash.
+         */
+        fun verifyChecksum(file: File, expectedSha256: String): Boolean {
+            if (!file.exists() || !file.isFile) return false
+            return try {
+                val digest = MessageDigest.getInstance("SHA-256")
+                file.inputStream().buffered().use { stream ->
+                    val buffer = ByteArray(65536)
+                    var bytesRead: Int
+                    while (stream.read(buffer).also { bytesRead = it } != -1) {
+                        digest.update(buffer, 0, bytesRead)
+                    }
+                }
+                val computedHash = digest.digest().joinToString("") { "%02x".format(it) }
+                computedHash.equals(expectedSha256, ignoreCase = true)
+            } catch (e: Exception) {
+                Log.e(TAG, "Checksum verification error", e)
+                false
+            }
+        }
     }
 
     /** Internal models directory. */
@@ -89,7 +133,7 @@ class ModelRepository @Inject constructor(
     fun isModelInstalled(): Boolean {
         val current = installedModel.value ?: return false
         val file = File(current.localFilePath)
-        return file.exists() && file.length() >= MIN_VALID_MODEL_SIZE_BYTES && current.healthStatus == ModelHealthStatus.HEALTHY
+        return file.exists() && file.length() >= MIN_VALID_MODEL_SIZE_BYTES && verifyGgufHeader(file) && current.healthStatus == ModelHealthStatus.HEALTHY
     }
 
     // ------------------------------------------------------------------
@@ -114,6 +158,16 @@ class ModelRepository @Inject constructor(
 
         for (candidate in candidateLocations) {
             if (candidate.exists() && candidate.isFile && candidate.length() >= MIN_VALID_MODEL_SIZE_BYTES) {
+                if (!verifyGgufHeader(candidate)) {
+                    Log.w(TAG, "Sideload candidate ${candidate.absolutePath} rejected: invalid GGUF header magic")
+                    continue
+                }
+                val checksumValid = verifyChecksum(candidate, QWEN3_0_6B_MANIFEST.sha256Checksum)
+                if (!checksumValid) {
+                    Log.w(TAG, "Sideload candidate ${candidate.absolutePath} rejected: SHA-256 mismatch")
+                    continue
+                }
+
                 Log.i(TAG, "Discovered sideloaded model at: ${candidate.absolutePath} (${candidate.length() / (1024 * 1024)} MB)")
                 val now = System.currentTimeMillis()
                 val installed = InstalledModel(
@@ -147,7 +201,18 @@ class ModelRepository @Inject constructor(
                 return@withContext Result.failure(IllegalArgumentException("File too small (${sourceFile.length()} bytes) to be a valid model binary"))
             }
 
+            if (!verifyGgufHeader(sourceFile)) {
+                return@withContext Result.failure(IllegalArgumentException("Invalid GGUF header: magic bytes missing or corrupted"))
+            }
+
             downloadState.value = DownloadState.Verifying
+            val checksumValid = verifyChecksum(sourceFile, QWEN3_0_6B_MANIFEST.sha256Checksum)
+            if (!checksumValid) {
+                val error = "Checksum mismatch: file SHA-256 does not match manifest ${QWEN3_0_6B_MANIFEST.sha256Checksum}"
+                downloadState.value = DownloadState.Corrupted(error)
+                return@withContext Result.failure(IllegalStateException(error))
+            }
+
             val destFile = File(modelsDir, PROTOTYPE_MODEL_FILENAME)
             if (sourceFile.absolutePath != destFile.absolutePath) {
                 sourceFile.copyTo(destFile, overwrite = true)
@@ -215,9 +280,23 @@ class ModelRepository @Inject constructor(
                 return@withContext Result.failure(IllegalStateException(error))
             }
 
+            if (!verifyGgufHeader(destFile)) {
+                destFile.delete()
+                val error = "Imported file has invalid GGUF magic bytes."
+                downloadState.value = DownloadState.Corrupted(error)
+                return@withContext Result.failure(IllegalStateException(error))
+            }
+
             downloadState.value = DownloadState.Verifying
             val hash = digest.digest().joinToString("") { "%02x".format(it) }
             Log.i(TAG, "Model imported successfully. Size: $bytesCopied bytes. Computed SHA-256: $hash")
+
+            if (!hash.equals(QWEN3_0_6B_MANIFEST.sha256Checksum, ignoreCase = true)) {
+                destFile.delete()
+                val error = "Checksum mismatch: computed $hash vs expected ${QWEN3_0_6B_MANIFEST.sha256Checksum}"
+                downloadState.value = DownloadState.Corrupted(error)
+                return@withContext Result.failure(IllegalStateException(error))
+            }
 
             downloadState.value = DownloadState.Activating
             val now = System.currentTimeMillis()
@@ -258,7 +337,7 @@ class ModelRepository @Inject constructor(
         }
 
         val targetFile = File(modelsDir, PROTOTYPE_MODEL_FILENAME)
-        if (targetFile.exists() && targetFile.length() >= MIN_VALID_MODEL_SIZE_BYTES) {
+        if (targetFile.exists() && targetFile.length() >= MIN_VALID_MODEL_SIZE_BYTES && verifyGgufHeader(targetFile) && verifyChecksum(targetFile, manifest.sha256Checksum)) {
             val now = System.currentTimeMillis()
             val installed = InstalledModel(
                 manifest = manifest,
@@ -300,27 +379,8 @@ class ModelRepository @Inject constructor(
         }
     }
 
-    /**
-     * Verifies the SHA-256 checksum of a local file by computing its actual cryptographic hash.
-     */
-    fun verifyChecksum(file: File, expectedSha256: String): Boolean {
-        if (!file.exists() || !file.isFile) return false
-        return try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            file.inputStream().buffered().use { stream ->
-                val buffer = ByteArray(65536)
-                var bytesRead: Int
-                while (stream.read(buffer).also { bytesRead = it } != -1) {
-                    digest.update(buffer, 0, bytesRead)
-                }
-            }
-            val computedHash = digest.digest().joinToString("") { "%02x".format(it) }
-            computedHash.equals(expectedSha256, ignoreCase = true)
-        } catch (e: Exception) {
-            Log.e(TAG, "Checksum verification error", e)
-            false
-        }
-    }
+    fun verifyGgufHeader(file: File): Boolean = Companion.verifyGgufHeader(file)
+    fun verifyChecksum(file: File, expectedSha256: String): Boolean = Companion.verifyChecksum(file, expectedSha256)
 
     /**
      * Quarantines an untrusted or corrupted model file.

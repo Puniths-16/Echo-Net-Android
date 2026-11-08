@@ -52,7 +52,7 @@ object EmergencyProtocols {
             category = EmergencyCategory.MEDICAL,
             title = "Severe Bleeding Control",
             triggerKeywords = listOf(
-                "bleed", "blood", "hemorrh", "laceration", "wound", "cut", "arterial", "tourniquet"
+                "bleed", "blood", "hemorrh", "laceration", "wound", "deep cut", "arterial", "tourniquet"
             ),
             shortInstructions = """
                 |1. **Direct pressure** — press firmly with clean cloth or hands immediately
@@ -170,7 +170,7 @@ object EmergencyProtocols {
             category = EmergencyCategory.MEDICAL,
             title = "Fractures & Splinting",
             triggerKeywords = listOf(
-                "fracture", "broken bone", "break", "splint", "dislocation", "deformity", "bone snap"
+                "fracture", "broken bone", "bone break", "splint", "dislocation", "deformity", "bone snap"
             ),
             shortInstructions = """
                 |1. **Do NOT move** limb or try to straighten bone
@@ -360,7 +360,7 @@ object EmergencyProtocols {
             category = EmergencyCategory.MEDICAL,
             title = "Seizures & Convulsions",
             triggerKeywords = listOf(
-                "seizure", "convulsion", "epilepsy", "fit", "jerking", "shaking violently", "postictal"
+                "seizure", "convulsion", "epilepsy", "epileptic fit", "jerking", "shaking violently", "postictal"
             ),
             shortInstructions = """
                 |1. **Protect from injury** — clear hard, sharp, or hot objects away
@@ -488,7 +488,7 @@ object EmergencyProtocols {
             category = EmergencyCategory.RESCUE,
             title = "Disaster Evacuation & Shelter",
             triggerKeywords = listOf(
-                "evacuate", "evacuation", "escape", "leave", "flee", "get out", "shelter in place", "disaster shelter"
+                "evacuate", "evacuation", "escape", "evacuate area", "flee", "get out", "shelter in place", "disaster shelter"
             ),
             shortInstructions = """
                 |1. **Gather essentials** — Go-Bag: water, emergency meds, phone, flashlight, ID, whistle

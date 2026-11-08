@@ -104,11 +104,11 @@ class StartTriageEngine @Inject constructor() {
      * Evaluates a casualty using the START triage algorithm.
      */
     fun evaluate(input: TriageAssessmentInput): TriageResult {
-        // Step 0A: Catastrophic hemorrhage check (MARCH protocol integration)
-        if (input.hasSevereBleeding && (input.radialPulsePresent == false || (input.capillaryRefillSeconds ?: 0f) > 2.0f)) {
+        // Step 0A: Catastrophic hemorrhage check (MARCH protocol: Massive Hemorrhage takes strict precedence)
+        if (input.hasSevereBleeding) {
             return TriageResult(
                 category = TriageCategory.RED,
-                primaryReason = "Catastrophic hemorrhage with perfusion failure (radial pulse absent or delayed refill)",
+                primaryReason = "Catastrophic hemorrhage (MARCH protocol override: immediate arterial bleeding control required)",
                 immediateInterventions = listOf(
                     "Apply arterial tourniquet 2-3 inches above wound site immediately",
                     "Pack wound with hemostatic or sterile gauze if tourniquet cannot be placed",
@@ -121,8 +121,8 @@ class StartTriageEngine @Inject constructor() {
             )
         }
 
-        // Step 0B: Ambulatory check (Walking Wounded -> GREEN)
-        if (input.canWalk) {
+        // Step 0B: Ambulatory check (Walking Wounded -> GREEN, must be breathing)
+        if (input.canWalk && input.isBreathing) {
             return TriageResult(
                 category = TriageCategory.GREEN,
                 primaryReason = "Ambulatory casualty (Walking Wounded)",
@@ -143,7 +143,7 @@ class StartTriageEngine @Inject constructor() {
             return if (resumed) {
                 TriageResult(
                     category = TriageCategory.RED,
-                    primaryReason = "Spontaneous respiration resumed only after manual airway repositioning",
+                    primaryReason = "Casualty resumed breathing after manual airway repositioning",
                     immediateInterventions = listOf(
                         "Maintain open airway (recovery position or nasopharyngeal airway if trained)",
                         "Continuous observation to ensure airway remains patent"
@@ -258,6 +258,16 @@ class StartTriageEngine @Inject constructor() {
     fun evaluateQuery(query: String): TriageResult? {
         val lower = query.lowercase().trim()
 
+        // 0. CPR & Resuscitation Bypass: Check if query contains CPR keywords
+        // If so, return null so EmergencyFallbackEngine resolves directly to med_cpr
+        val isCprQuery = lower.contains("cpr") ||
+            lower.contains("chest compression") ||
+            lower.contains("cardiac arrest") ||
+            lower.contains("resuscitat")
+        if (isCprQuery) {
+            return null
+        }
+
         // 1. Explicit Triage Tag queries
         if (lower.contains("triage red") || lower.contains("category red") || lower.contains("immediate triage")) {
             return TriageResult(
@@ -317,25 +327,45 @@ class StartTriageEngine @Inject constructor() {
             )
         }
 
-        // 2. Apnea / Respiration failure
-        if ((lower.contains("not breathing") || lower.contains("stopped breathing") || lower.contains("no breathing")) &&
-            !lower.contains("can walk")
-        ) {
-            // Check if airway reposition was attempted
-            val repositionMentioned = lower.contains("open airway") || lower.contains("tilt head") || lower.contains("reposition")
-            val resumed = repositionMentioned && (lower.contains("breathes now") || lower.contains("started breathing") || lower.contains("resumed"))
+        // 2. Apnea / Respiration failure & Airway Repositioning
+        val isAirwayReposition = lower.contains("open airway") || lower.contains("airway open") || lower.contains("tilt head") || lower.contains("reposition")
+        val resumedBreathing = lower.contains("breathes now") || lower.contains("started breathing") ||
+            lower.contains("breathing resumed") || lower.contains("resumed breathing") ||
+            lower.contains("breathing again") || lower.contains("resumed") ||
+            lower.contains("chest is rising")
 
+        if (isAirwayReposition && resumedBreathing) {
             return evaluate(
                 TriageAssessmentInput(
                     canWalk = false,
                     isBreathing = false,
-                    breathingAfterReposition = if (repositionMentioned) resumed else null
+                    breathingAfterReposition = true
+                )
+            )
+        }
+
+        if ((lower.contains("not breathing") || lower.contains("stopped breathing") || lower.contains("no breathing")) &&
+            !lower.contains("can walk")
+        ) {
+            return evaluate(
+                TriageAssessmentInput(
+                    canWalk = false,
+                    isBreathing = false,
+                    breathingAfterReposition = if (isAirwayReposition) resumedBreathing else null
                 )
             )
         }
 
         // 3. Respiratory rate indicators (>30 or <10)
-        val rrMatch = Regex("""(?:respirat\w*|breathing|rate|rpm|bpm)\D*(\d{1,2})""").find(lower)
+        // Guard against heart rate / pulse rate collisions
+        val hasHeartRateContext = lower.contains("heart rate") || lower.contains("pulse rate") || lower.contains("pulse:") || lower.contains("heart:")
+        val rrMatch = if (!hasHeartRateContext) {
+            Regex("""(?:respiratory\s+rate|respiration\s+rate|breathing\s+rate|respirat\w*|breaths?\s*(?:/|\s*per\s*)\s*min(?:ute)?)\D*(\d{1,2})""").find(lower)
+                ?: Regex("""(\d{1,2})\s*(?:breaths?\s*(?:/|\s*per\s*)\s*min(?:ute)?|breaths\b)""").find(lower)
+        } else {
+            null
+        }
+
         if (rrMatch != null) {
             val rate = rrMatch.groupValues[1].toIntOrNull()
             if (rate != null && (rate > 30 || rate < 10)) {
@@ -403,8 +433,18 @@ class StartTriageEngine @Inject constructor() {
             )
         }
 
-        // 6. Walking wounded check
+        // 6. Walking wounded check (must not classify as GREEN if bleeding keywords are present)
         if (lower.contains("can walk") || lower.contains("walking wounded") || lower.contains("able to walk")) {
+            val hasBleeding = lower.contains("bleed") || lower.contains("blood") || lower.contains("hemorrh") ||
+                lower.contains("arterial") || lower.contains("tourniquet") || lower.contains("lacerat")
+            if (hasBleeding) {
+                return evaluate(
+                    TriageAssessmentInput(
+                        canWalk = true,
+                        hasSevereBleeding = true
+                    )
+                )
+            }
             return evaluate(
                 TriageAssessmentInput(
                     canWalk = true

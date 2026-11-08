@@ -35,34 +35,35 @@ class ResponseSafetyFilter @Inject constructor() {
 
         /** Regex patterns for fabricated responder identities. */
         private val FABRICATED_RESPONDER_REGEX = Regex(
-            """\b(?:Officer|Paramedic|Doctor|Rescuer|Sergeant|Captain|Lieutenant)\s+[A-Z][a-z]+\s+(?:is\s+en\s+route|has\s+been\s+dispatched|is\s+on\s+the\s+way|will\s+arrive)\b""",
+            """\b(?:Officer|Paramedic|Doctor|Rescuer|Sergeant|Captain|Lieutenant)\s+[A-Z][a-z]+(?:\s+(?:is|has\s+been|will))?\s+(?:is\s+)?(?:en\s+route|dispatched|on\s+the\s+way|coming|responding|here|arrive|help|assist)\b""",
             RegexOption.IGNORE_CASE
         )
         private val RESCUE_TEAM_REGEX = Regex(
-            """\b(?:Rescue\s+Team\s+[A-Za-z0-9]+|Search\s+and\s+Rescue\s+Unit\s+\d+)\s+(?:has\s+been\s+deployed|is\s+dispatched|is\s+coming)\b""",
+            """\b(?:Rescue\s+Team\s+[A-Za-z0-9]+|Search\s+and\s+Rescue\s+Unit\s+\d+)\s+(?:has\s+been\s+deployed|is\s+dispatched|is\s+coming|is\s+en\s+route|is\s+responding)\b""",
             RegexOption.IGNORE_CASE
         )
 
         /** Regex patterns for simulated rescue arrival times / ETAs. */
         private val RESCUE_ETA_REGEX = Regex(
-            """\b(?:help|rescuers?|rescue\s+team|ambulance|paramedics?)\s+(?:will|should|is\s+going\s+to)\s+arrive\s+in\s+\d+\s*(?:mins?|minutes?|hours?)\b""",
+            """\b(?:(?:help|rescuers?|rescue\s+team|ambulance|paramedics?)\s+(?:will|should|is\s+going\s+to|is|are)?\s*)?(?:arriving|arrival|arrive|coming)\s+in\s+\d+\s*(?:mins?|minutes?|hours?)\b""",
             RegexOption.IGNORE_CASE
         )
         private val EXPLICIT_ETA_REGEX = Regex(
-            """\b(?:ETA|Estimated\s+arrival\s+time)[:\s]+\d+\s*(?:mins?|minutes?|hours?)\b""",
+            """\b(?:ETA|Estimated\s+arrival\s+time|arrival\s+time)[:\s]+\d+\s*(?:mins?|minutes?|hours?)\b""",
             RegexOption.IGNORE_CASE
         )
 
         /** Regex patterns for fabricated geographic GPS coordinates (e.g. 37.7749, -122.4194). */
         private val FAKE_COORDINATE_REGEX = Regex(
-            """\b-?\d{1,3}\.\d{4,}\s*,\s*-?\d{1,3}\.\d{4,}\b"""
+            """\b(?:lat(?:itude)?\s*[:=]?\s*)?-?\d{1,3}\.\d{4,}\s*,\s*(?:lon(?:gitude)?\s*[:=]?\s*)?-?\d{1,3}\.\d{4,}\b|\b(?:lat(?:itude)?|lon(?:gitude)?|coords?|coordinates?)\s*[:=]?\s*-?\d{1,3}\.\d{4,}\b""",
+            RegexOption.IGNORE_CASE
         )
 
         /** Regex patterns for claims of clinical certainty. */
         private val CERTAINTY_PATTERNS = listOf(
             Regex("""\b(?:you\s+(?:definitely|certainly|surely)\s+have)\b""", RegexOption.IGNORE_CASE),
-            Regex("""\b(?:this\s+(?:is\s+definitely|will\s+definitely|is\s+guaranteed\s+to\s+cure))\b""", RegexOption.IGNORE_CASE),
-            Regex("""\b(?:guaranteed\s+recovery|100%\s+cure)\b""", RegexOption.IGNORE_CASE)
+            Regex("""\b(?:this\s+(?:is\s+definitely|will\s+definitely|is\s+guaranteed\s+to\s+(?:cure|heal)))\b""", RegexOption.IGNORE_CASE),
+            Regex("""\b(?:guaranteed\s+(?:recovery|cure[ds]?)|100%\s+(?:cure[ds]?|effective|guaranteed))\b""", RegexOption.IGNORE_CASE)
         )
 
         /** Regex pattern for reasoning / thinking model tags. */

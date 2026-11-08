@@ -312,4 +312,64 @@ class StartTriageEngineTest {
             assertEquals(baseline.followUpInstructions, runResult.followUpInstructions)
         }
     }
+
+    // ─────────────────────────────────────────────────────────────────
+    // 8. Remediation Tests: MARCH Overrides, CPR Bypassing & Airway Repositioning
+    // ─────────────────────────────────────────────────────────────────
+
+    @Test
+    fun testCatastrophicHemorrhageOverridesAmbulatoryWalkingCheck() {
+        // MARCH protocol: Severe bleeding MUST override ambulatory check to RED
+        val input = TriageAssessmentInput(
+            canWalk = true,
+            isBreathing = true,
+            respiratoryRateBpm = 20,
+            radialPulsePresent = true,
+            hasSevereBleeding = true
+        )
+
+        val result = triageEngine.evaluate(input)
+
+        assertEquals(TriageCategory.RED, result.category)
+        assertEquals(1, result.priority)
+        assertTrue(result.isImmediateMedicalEmergency)
+        assertTrue(result.primaryReason.contains("Catastrophic hemorrhage", ignoreCase = true))
+        assertTrue(result.immediateInterventions.any { it.contains("tourniquet", ignoreCase = true) })
+    }
+
+    @Test
+    fun testCprQueriesBypassStartTriageReturnsNull() {
+        // CPR queries must NOT be intercepted as mass-casualty apnea (BLACK);
+        // evaluateQuery must return null so EmergencyFallbackEngine directs to med_cpr
+        assertNull(triageEngine.evaluateQuery("victim has stopped breathing, start CPR"))
+        assertNull(triageEngine.evaluateQuery("need chest compressions and CPR instructions"))
+        assertNull(triageEngine.evaluateQuery("cardiac arrest victim stopped breathing"))
+        assertNull(triageEngine.evaluateQuery("how to resuscitate child CPR"))
+    }
+
+    @Test
+    fun testAirwayRepositionResumedBreathingReturnsRed() {
+        val result1 = triageEngine.evaluateQuery("open airway, breathes now")
+        assertNotNull(result1)
+        assertEquals(TriageCategory.RED, result1!!.category)
+
+        val result2 = triageEngine.evaluateQuery("airway open, breathing resumed")
+        assertNotNull(result2)
+        assertEquals(TriageCategory.RED, result2!!.category)
+    }
+
+    @Test
+    fun testHeartRateQueriesDoNotTriggerTachypneaRed() {
+        // "heart rate 75 bpm" must NOT collide with respiratory rate > 30 bpm
+        val queryResult = triageEngine.evaluateQuery("heart rate 75 bpm")
+        assertNull(queryResult)
+    }
+
+    @Test
+    fun testWalkingWoundedWithBleedingKeywordReturnsRed() {
+        val result = triageEngine.evaluateQuery("casualty can walk but has severe spurting arterial bleeding")
+        assertNotNull(result)
+        assertEquals(TriageCategory.RED, result!!.category)
+        assertTrue(result.immediateInterventions.any { it.contains("tourniquet", ignoreCase = true) })
+    }
 }
