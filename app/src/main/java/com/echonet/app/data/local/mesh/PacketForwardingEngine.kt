@@ -99,6 +99,15 @@ class PacketForwardingEngine @Inject constructor(
 
     private val seenPacketIds = BoundedLruSet<String>(500)
     private val seenNonces = BoundedLruSet<String>(500)
+    private val peerForwardedPackets = BoundedLruSet<String>(1000)
+
+    fun hasForwardedToPeer(peerNodeId: String, packetId: String): Boolean {
+        return peerForwardedPackets.contains("$peerNodeId:$packetId")
+    }
+
+    fun recordForwardedToPeer(peerNodeId: String, packetId: String) {
+        peerForwardedPackets.add("$peerNodeId:$packetId")
+    }
 
     fun isDuplicate(packetId: String, nonce: String): Boolean {
         if (seenPacketIds.contains(packetId)) return true
@@ -293,9 +302,11 @@ class PacketForwardingEngine @Inject constructor(
         peerIp: String,
         peerNodeId: String
     ): Boolean {
-        // Concurrency guard: reject if already in FORWARDING status
         val current = dtnPacketDao.getById(packet.packetId) ?: return false
-        if (current.status == PacketStatus.FORWARDING) {
+        val isBroadcast = current.destinationNodeId.equals("BROADCAST", ignoreCase = true)
+
+        // Concurrency guard: reject if already in FORWARDING status (unless broadcast packet targeting a new peer)
+        if (!isBroadcast && current.status == PacketStatus.FORWARDING) {
             return false
         }
 
@@ -304,17 +315,32 @@ class PacketForwardingEngine @Inject constructor(
             return false
         }
 
-        // Duplicate suppression guard
-        if (isDuplicate(current.packetId, current.nonce)) {
-            researchLogDao.insert(
-                ResearchLogEntity(
-                    eventType = "PACKET_DUPLICATE_DROPPED",
-                    packetId = current.packetId,
-                    nodeId = peerNodeId,
-                    details = "Dropped duplicate packet ${current.packetId} nonce=${current.nonce}"
+        // Per-peer tracking for broadcast vs global duplicate suppression for unicast
+        if (isBroadcast) {
+            if (hasForwardedToPeer(peerNodeId, current.packetId)) {
+                researchLogDao.insert(
+                    ResearchLogEntity(
+                        eventType = "PACKET_DUPLICATE_DROPPED",
+                        packetId = current.packetId,
+                        nodeId = peerNodeId,
+                        details = "Broadcast packet ${current.packetId} already forwarded to peer $peerNodeId"
+                    )
                 )
-            )
-            return false
+                return false
+            }
+        } else {
+            // Global seenPacketIds must be used for inbound deduplication, NOT for blocking outbound broadcast dissemination to distinct peers.
+            if (isDuplicate(current.packetId, current.nonce)) {
+                researchLogDao.insert(
+                    ResearchLogEntity(
+                        eventType = "PACKET_DUPLICATE_DROPPED",
+                        packetId = current.packetId,
+                        nodeId = peerNodeId,
+                        details = "Dropped duplicate packet ${current.packetId} nonce=${current.nonce}"
+                    )
+                )
+                return false
+            }
         }
 
         val now = System.currentTimeMillis()
@@ -335,7 +361,11 @@ class PacketForwardingEngine @Inject constructor(
         }
 
         // 2. Hop Count Check
-        val newHopCount = current.hopCount + 1
+        val newHopCount = if (isBroadcast && current.status == PacketStatus.FORWARDING) {
+            current.hopCount
+        } else {
+            current.hopCount + 1
+        }
         if (newHopCount >= current.maxHopCount) {
             dtnPacketDao.updateStatus(current.packetId, PacketStatus.FAILED)
             researchLogDao.insert(
@@ -351,7 +381,6 @@ class PacketForwardingEngine @Inject constructor(
 
         // 3. Construct RelayCandidate & evaluate scoring heuristic
         val isDirect = (peerNodeId == current.destinationNodeId)
-        val isBroadcast = current.destinationNodeId.equals("BROADCAST", ignoreCase = true)
         val isEmergency = (current.priority == Priority.SOS || current.priority == Priority.CRITICAL_SOS)
         val nodeInfo = meshNodeDao?.getById(peerNodeId)
 
@@ -432,6 +461,9 @@ class PacketForwardingEngine @Inject constructor(
 
         if (success) {
             markSeen(current.packetId, current.nonce)
+            if (isBroadcast) {
+                recordForwardedToPeer(peerNodeId, current.packetId)
+            }
             researchLogDao.insert(
                 ResearchLogEntity(
                     eventType = "PACKET_FORWARDED_SUCCESS",
@@ -501,7 +533,7 @@ class PacketForwardingEngine @Inject constructor(
         if (packet.destinationNodeId.equals("BROADCAST", ignoreCase = true)) {
             var anySuccess = false
             for ((nodeId, peerIp) in peers) {
-                if (nodeId != packet.sourceNodeId) {
+                if (nodeId != packet.sourceNodeId && !hasForwardedToPeer(nodeId, packet.packetId)) {
                     val sent = forwardSinglePacket(packet, peerIp, nodeId)
                     if (sent) anySuccess = true
                 }

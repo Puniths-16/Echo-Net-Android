@@ -218,6 +218,78 @@ class PacketForwardingEngineTest {
     }
 
     @Test
+    fun testBroadcastToMultiplePeers() = runBlocking {
+        // Register peer B and peer C
+        engine.registerPeerNodeId("192.168.49.2", "node-b")
+        engine.registerPeerNodeId("192.168.49.3", "node-c")
+
+        val packet = createPacketEntity(
+            packetId = "pkt-broadcast-multi",
+            source = "node-a",
+            dest = "BROADCAST",
+            priority = Priority.SOS,
+            status = PacketStatus.STORED
+        )
+        dtnPacketDao.insert(packet)
+
+        val result = engine.forwardPacketToBestRelay(packet)
+
+        assertTrue("Broadcast must succeed when peers are connected", result)
+        assertEquals("Both peer B and peer C must receive the broadcast frame", 2, transportManager.sentPackets.size)
+        val sentIps = transportManager.sentPackets.map { it.first }.toSet()
+        assertTrue("Sent to peer B IP", sentIps.contains("192.168.49.2"))
+        assertTrue("Sent to peer C IP", sentIps.contains("192.168.49.3"))
+        assertTrue("Forwarding to peer B recorded", engine.hasForwardedToPeer("node-b", "pkt-broadcast-multi"))
+        assertTrue("Forwarding to peer C recorded", engine.hasForwardedToPeer("node-c", "pkt-broadcast-multi"))
+
+        // Hop counts for both transmitted frames must be 1 (incremented once from hopCount 0)
+        assertEquals(1, transportManager.sentPackets[0].second.hopCount)
+        assertEquals(1, transportManager.sentPackets[1].second.hopCount)
+
+        // Secondary forwardPacketToBestRelay attempt must not re-transmit to already forwarded peers
+        transportManager.sentPackets.clear()
+        val secondAttempt = engine.forwardPacketToBestRelay(packet)
+        assertFalse("Subsequent broadcast to already contacted peers should return false", secondAttempt)
+        assertEquals("No duplicate frames should be transmitted on second attempt", 0, transportManager.sentPackets.size)
+    }
+
+    @Test
+    fun testDelayedContactBroadcastDraining() = runBlocking {
+        val now = System.currentTimeMillis()
+        // Broadcast packet was previously forwarded to a peer, so status is FORWARDING in DTN persistence
+        val broadcastPacket = createPacketEntity(
+            packetId = "pkt-sos-delayed",
+            source = "node-a",
+            dest = "BROADCAST",
+            priority = Priority.SOS,
+            status = PacketStatus.FORWARDING,
+            createdAt = now - 5000L,
+            ttl = 86400L,
+            expiresAt = now + 86400000L
+        )
+        dtnPacketDao.insert(broadcastPacket)
+
+        // Querying forwardable packets for newly encountered node-rescue must retrieve the active FORWARDING broadcast
+        val forwardable = dtnPacketDao.getForwardableToOrBroadcast("node-rescue", now)
+        assertEquals("Forwardable query must include active FORWARDING broadcast packet", 1, forwardable.size)
+        assertEquals("pkt-sos-delayed", forwardable[0].packetId)
+
+        // Simulate contact established with delayed contact peer
+        engine.registerPeerNodeId("192.168.49.10", "node-rescue")
+        engine.onContactEstablished("node-rescue", "192.168.49.10")
+
+        assertNotNull("Broadcast packet should be forwarded over transport to delayed contact", transportManager.lastSentPacket)
+        assertEquals("pkt-sos-delayed", transportManager.lastSentPacket!!.packetId)
+        assertEquals("BROADCAST", transportManager.lastSentPacket!!.destinationNodeId)
+        assertTrue("Forwarding to delayed contact peer must be recorded", engine.hasForwardedToPeer("node-rescue", "pkt-sos-delayed"))
+
+        // Subsequent contact event must not re-send the packet to node-rescue
+        transportManager.sentPackets.clear()
+        engine.onContactEstablished("node-rescue", "192.168.49.10")
+        assertEquals("Already forwarded delayed contact peer must not be re-sent packet", 0, transportManager.sentPackets.size)
+    }
+
+    @Test
     fun testDuplicateSuppressionLru() = runBlocking {
         val packet = createPacketEntity(
             packetId = "pkt-dup-test",
@@ -517,7 +589,12 @@ class PacketForwardingEngineTest {
 
         override suspend fun getForwardableToOrBroadcast(destinationNodeId: String, now: Long): List<DTNPacketEntity> {
             return packets.values
-                .filter { (it.status == PacketStatus.STORED || it.status == PacketStatus.QUEUED) && (it.destinationNodeId == destinationNodeId || it.destinationNodeId == "BROADCAST") && it.expiresAt > now }
+                .filter {
+                    it.expiresAt > now && (
+                        ((it.status == PacketStatus.STORED || it.status == PacketStatus.QUEUED) && (it.destinationNodeId == destinationNodeId || it.destinationNodeId == "BROADCAST"))
+                        || (it.status == PacketStatus.FORWARDING && it.destinationNodeId == "BROADCAST")
+                    )
+                }
                 .sortedWith(compareBy({ it.priority.ordinal }, { it.createdAt }))
         }
 
@@ -566,10 +643,12 @@ class PacketForwardingEngineTest {
     ) : WifiDirectTransportManager(dtnDao, researchDao, idManager, javax.inject.Provider { throw IllegalStateException() }) {
         var sendSuccess = true
         var lastSentPacket: DTNPacket? = null
+        val sentPackets = mutableListOf<Pair<String, DTNPacket>>()
 
         override suspend fun sendPacketToPeer(peerIp: String, packet: DTNPacket): Boolean {
             return if (sendSuccess) {
                 lastSentPacket = packet
+                sentPackets.add(peerIp to packet)
                 true
             } else {
                 false
