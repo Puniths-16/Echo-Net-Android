@@ -23,8 +23,17 @@ interface MessageDao {
     @Query("UPDATE messages SET status = :status WHERE id = :messageId")
     suspend fun updateStatus(messageId: String, status: MessageStatus)
 
-    @Query("SELECT COUNT(*) FROM messages WHERE threadId = :threadId AND status != 'DELIVERED' AND fromId != 'node-self'")
+    @Query("SELECT COUNT(*) FROM messages WHERE threadId = :threadId AND status != 'DELIVERED' AND fromId != :localNodeId")
+    fun getUnreadCount(threadId: String, localNodeId: String): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM messages WHERE threadId = :threadId AND status != 'DELIVERED' AND fromName != 'You'")
     fun getUnreadCount(threadId: String): Flow<Int>
+
+    @Query("UPDATE messages SET status = 'EXPIRED' WHERE id = :messageId AND status != 'DELIVERED'")
+    suspend fun markExpired(messageId: String)
+
+    @Query("SELECT * FROM messages WHERE status = :status")
+    suspend fun getByStatus(status: MessageStatus): List<MessageEntity>
 
     @Query("DELETE FROM messages WHERE threadId = :threadId")
     suspend fun deleteByThread(threadId: String)

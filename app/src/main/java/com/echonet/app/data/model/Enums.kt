@@ -14,11 +14,26 @@ enum class Priority(val value: Int, val label: String) {
     MEDICAL(2, "Medical"),
     HELP(3, "Help"),
     INFORMATION(4, "Information"),
-    NORMAL(5, "Normal")
+    NORMAL(5, "Normal");
+
+    companion object {
+        val INFO: Priority get() = INFORMATION
+    }
 }
 
 enum class PacketStatus {
-    QUEUED, STORED, FORWARDING, RETRYING, DELIVERED, ACKNOWLEDGED, EXPIRED, CANCELLED, FAILED
+    CREATION,
+    QUEUED,
+    STORED,
+    FORWARDING,
+    RELAYED,
+    DELIVERED,
+    ACKNOWLEDGED,
+    EXPIRED,
+    CANCELLED,
+    FAILED,
+    UNKNOWN,
+    RETRYING
 }
 
 enum class NodeState {
@@ -26,7 +41,13 @@ enum class NodeState {
 }
 
 enum class MessageStatus {
-    SENT, RELAYED, DELIVERED, QUEUED
+    SENT,
+    QUEUED,
+    RELAYED,
+    DELIVERED,
+    EXPIRED,
+    CANCELLED,
+    FAILED
 }
 
 enum class MessageType {

@@ -32,6 +32,26 @@ interface DTNPacketDao {
     @Query("UPDATE dtn_packets SET status = :status WHERE packetId = :packetId")
     suspend fun updateStatus(packetId: String, status: PacketStatus)
 
+    @Query("UPDATE dtn_packets SET status = :status WHERE packetId = :packetId")
+    suspend fun updateStatusByPacketId(packetId: String, status: PacketStatus)
+
+    @Query("UPDATE dtn_packets SET status = 'ACKNOWLEDGED' WHERE packetId = :packetId")
+    suspend fun markAcknowledged(packetId: String): Int
+
+    @Query("UPDATE dtn_packets SET status = 'RELAYED' WHERE packetId = :packetId")
+    suspend fun markRelayed(packetId: String): Int
+
+    @Query("""
+        UPDATE dtn_packets 
+        SET status = 'EXPIRED' 
+        WHERE expiresAt < :now 
+          AND status NOT IN ('DELIVERED', 'ACKNOWLEDGED', 'EXPIRED', 'FAILED', 'CANCELLED')
+    """)
+    suspend fun markExpired(now: Long = System.currentTimeMillis()): Int
+
+    @Query("SELECT * FROM dtn_packets WHERE status = 'EXPIRED' ORDER BY createdAt DESC")
+    fun getExpiredPackets(): Flow<List<DTNPacketEntity>>
+
     @Query("UPDATE dtn_packets SET retryCount = retryCount + 1, status = CASE WHEN retryCount + 1 >= maxRetries THEN 'FAILED' ELSE status END WHERE packetId = :packetId")
     suspend fun incrementRetry(packetId: String)
 

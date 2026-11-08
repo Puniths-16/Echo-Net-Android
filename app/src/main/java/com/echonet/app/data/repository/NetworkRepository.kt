@@ -143,16 +143,27 @@ class NetworkRepository @Inject constructor(
 
     val transportState: StateFlow<TransportState> = wifiDirectTransportManager.transportState
 
-    fun sendPacket(destination: String, payload: String, priority: Priority) {
+    fun sendPacket(
+        destination: String,
+        payload: String,
+        priority: Priority,
+        type: String = "TEXT",
+        ackRequired: Boolean = !destination.equals("BROADCAST", ignoreCase = true)
+    ) {
         scope.launch {
             val localId = identityManager.getDeviceId()
+            val now = System.currentTimeMillis()
+            val ttl = 86400L
             val packet = DTNPacket(
                 packetId = UUID.randomUUID().toString(),
                 sourceNodeId = localId,
                 destinationNodeId = destination,
-                messageType = "TEXT",
+                messageType = type,
                 payload = payload,
                 priority = priority,
+                createdAt = now,
+                ttl = ttl,
+                ackRequired = ackRequired,
                 nonce = UUID.randomUUID().toString(),
                 status = PacketStatus.QUEUED
             )
@@ -162,60 +173,33 @@ class NetworkRepository @Inject constructor(
                     eventType = "PACKET_CREATED",
                     packetId = packet.packetId,
                     nodeId = localId,
-                    details = "Packet created with priority ${priority.name} destined for $destination"
+                    details = "Packet created with priority ${priority.name} destined for $destination type=$type"
                 )
             )
 
-            val isReady = wifiDirectTransportManager.transportState.value == TransportState.READY
-            if (isReady) {
-                val sent = wifiDirectTransportManager.sendPacket(packet)
-                val finalStatus = if (sent) {
-                    if (destination.equals(localId, ignoreCase = true)) PacketStatus.DELIVERED else PacketStatus.FORWARDING
-                } else {
-                    PacketStatus.QUEUED
-                }
-                dtnPacketDao.insert(
-                    DTNPacketEntity(
-                        packetId = packet.packetId,
-                        sourceNodeId = packet.sourceNodeId,
-                        destinationNodeId = packet.destinationNodeId,
-                        messageType = packet.messageType,
-                        priority = packet.priority,
-                        createdAt = packet.createdAt,
-                        ttl = packet.ttl,
-                        expiresAt = packet.createdAt + if (packet.ttl < 10_000_000L) packet.ttl * 1000L else packet.ttl,
-                        hopCount = packet.hopCount,
-                        maxHopCount = packet.maxHopCount,
-                        ackRequired = packet.ackRequired,
-                        retryCount = packet.retryCount,
-                        payload = packet.payload,
-                        nonce = packet.nonce,
-                        protocolVersion = packet.protocolVersion,
-                        status = finalStatus
-                    )
-                )
-            } else {
-                dtnPacketDao.insert(
-                    DTNPacketEntity(
-                        packetId = packet.packetId,
-                        sourceNodeId = packet.sourceNodeId,
-                        destinationNodeId = packet.destinationNodeId,
-                        messageType = packet.messageType,
-                        priority = packet.priority,
-                        createdAt = packet.createdAt,
-                        ttl = packet.ttl,
-                        expiresAt = packet.createdAt + if (packet.ttl < 10_000_000L) packet.ttl * 1000L else packet.ttl,
-                        hopCount = packet.hopCount,
-                        maxHopCount = packet.maxHopCount,
-                        ackRequired = packet.ackRequired,
-                        retryCount = packet.retryCount,
-                        payload = packet.payload,
-                        nonce = packet.nonce,
-                        protocolVersion = packet.protocolVersion,
-                        status = PacketStatus.QUEUED
-                    )
-                )
-            }
+            // DURABILITY FIRST: Always persist to Room before attempting any network transmission
+            val entity = DTNPacketEntity(
+                packetId = packet.packetId,
+                sourceNodeId = packet.sourceNodeId,
+                destinationNodeId = packet.destinationNodeId,
+                messageType = packet.messageType,
+                priority = packet.priority,
+                createdAt = packet.createdAt,
+                ttl = packet.ttl,
+                expiresAt = packet.createdAt + if (packet.ttl < 10_000_000L) packet.ttl * 1000L else packet.ttl,
+                hopCount = packet.hopCount,
+                maxHopCount = packet.maxHopCount,
+                ackRequired = packet.ackRequired,
+                retryCount = packet.retryCount,
+                payload = packet.payload,
+                nonce = packet.nonce,
+                protocolVersion = packet.protocolVersion,
+                status = PacketStatus.QUEUED
+            )
+            dtnPacketDao.insert(entity)
+
+            // Trigger forwarding through the MANET forwarding engine
+            packetForwardingEngine.forwardPacketToBestRelay(entity)
         }
     }
 

@@ -1,14 +1,12 @@
 package com.echonet.app.ui.screens.sos
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -17,35 +15,24 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.echonet.app.data.model.Priority
-import com.echonet.app.ui.components.EchoNetCard
 import com.echonet.app.ui.components.PulseRing
 import com.echonet.app.ui.components.SectionHeader
 import com.echonet.app.ui.theme.*
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.Spring
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.shadow
 
 data class SosCategory(val icon: ImageVector, val label: String, val color: Color)
 val SOS_CATEGORIES = listOf(
@@ -57,22 +44,60 @@ val SOS_CATEGORIES = listOf(
     SosCategory(Icons.Outlined.Inventory2, "Supplies", Color(0xFF22D47E))
 )
 
-
-
 @Composable
 fun SosScreen(viewModel: SosViewModel = hiltViewModel()) {
     val isBroadcasting by viewModel.isBroadcasting.collectAsState()
     val packetsSent by viewModel.packetsSent.collectAsState()
     val networkState by viewModel.networkState.collectAsState()
+    val deliveryStage by viewModel.deliveryStage.collectAsState()
+    val isAcknowledged by viewModel.isAcknowledged.collectAsState()
+    val locationConsent by viewModel.locationConsentEnabled.collectAsState()
+    val authenticConnectionState by viewModel.authenticConnectionState.collectAsState()
+    val authenticGpsStatus by viewModel.authenticGpsStatus.collectAsState()
+
     var selectedCategory by remember { mutableStateOf<SosCategory?>(null) }
-    
-    // We removed showConfirmDialog completely because we are transitioning to the Hold-to-Activate system.
+    var showCancelConfirmDialog by remember { mutableStateOf(false) }
 
     val bgColor by animateColorAsState(
         targetValue = if (isBroadcasting) CrisisDark else Background,
         animationSpec = tween(1000),
         label = "bg_color"
     )
+
+    // Confirmation guard dialog for SOS cancellation
+    if (showCancelConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showCancelConfirmDialog = false },
+            title = {
+                Text("Cancel Emergency SOS?", color = Foreground, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    "Are you sure you want to cancel the emergency broadcast? " +
+                    "A signed cancellation notice will be transmitted across the mesh to inform rescue responders.",
+                    color = MutedForeground
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showCancelConfirmDialog = false
+                        viewModel.cancelSos()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SosRed)
+                ) {
+                    Text("Cancel SOS Broadcast", color = Color.White)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { showCancelConfirmDialog = false }) {
+                    Text("Keep Broadcasting", color = Foreground)
+                }
+            },
+            containerColor = CardElevated,
+            shape = RoundedCornerShape(20.dp)
+        )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -102,17 +127,38 @@ fun SosScreen(viewModel: SosViewModel = hiltViewModel()) {
             }
         }
 
-        // Telemetry Dashboard
+        // Authentic Telemetry Dashboard (No hardcoded fake ping or GPS status)
         item {
-            TelemetryDashboard(isBroadcasting, networkState.nodes.size)
+            TelemetryDashboard(
+                isBroadcasting = isBroadcasting,
+                activeNodes = networkState.nodes.size,
+                connectionState = authenticConnectionState,
+                gpsStatus = authenticGpsStatus
+            )
+        }
+
+        // 3-Stage Delivery Lifecycle Card (when broadcasting or active)
+        if (isBroadcasting || deliveryStage != SosDeliveryStage.IDLE) {
+            item {
+                SosDeliveryLifecycleCard(
+                    stage = deliveryStage,
+                    isAcknowledged = isAcknowledged
+                )
+            }
+        }
+
+        // Privacy-Respecting Location Toggle
+        item {
+            LocationConsentCard(
+                consentEnabled = locationConsent,
+                onToggle = { viewModel.toggleLocationConsent() }
+            )
         }
 
         // Category Selection
         item {
             Text("Emergency Type", style = MaterialTheme.typography.titleMedium, color = Foreground)
             Spacer(modifier = Modifier.height(12.dp))
-            // LazyVerticalGrid inside LazyColumn isn't allowed directly with infinite height, 
-            // so we use standard Rows/Columns for the 3x2 grid.
             val onCategorySelected: (SosCategory) -> Unit = { 
                 if (!isBroadcasting) selectedCategory = it 
             }
@@ -130,7 +176,7 @@ fun SosScreen(viewModel: SosViewModel = hiltViewModel()) {
             }
         }
 
-        // Big SOS Button (Hold to Activate)
+        // Big SOS Button (Deliberate 3.0s Hold-to-Activate + Cancellation Guard)
         item {
             Box(
                 modifier = Modifier.fillMaxWidth().height(280.dp),
@@ -142,12 +188,13 @@ fun SosScreen(viewModel: SosViewModel = hiltViewModel()) {
                 
                 HoldToActivateButton(
                     isBroadcasting = isBroadcasting,
-                    isEnabled = selectedCategory != null,
+                    isEnabled = true, // Always allow activation; fallback to general if unselected
                     onActivate = {
-                        selectedCategory?.let { viewModel.broadcastSos(it.label) }
+                        val category = selectedCategory?.label ?: SOS_CATEGORIES[0].label
+                        viewModel.broadcastSos(category)
                     },
-                    onCancel = {
-                        viewModel.cancelSos()
+                    onRequestCancel = {
+                        showCancelConfirmDialog = true
                     }
                 )
             }
@@ -175,6 +222,136 @@ fun SosScreen(viewModel: SosViewModel = hiltViewModel()) {
 }
 
 @Composable
+fun SosDeliveryLifecycleCard(stage: SosDeliveryStage, isAcknowledged: Boolean) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .glassmorphism(shape = RoundedCornerShape(20.dp))
+            .padding(16.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                "DELIVERY LIFECYCLE",
+                style = MaterialTheme.typography.labelSmall,
+                color = MutedForeground,
+                letterSpacing = 1.5.sp
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Stage 1: Stored Locally
+                LifecycleStageItem(
+                    title = "Stored Locally",
+                    subtitle = "Room Durable",
+                    icon = Icons.Outlined.Save,
+                    isActive = stage != SosDeliveryStage.IDLE,
+                    isSuccess = true
+                )
+
+                Icon(Icons.Outlined.ArrowForward, contentDescription = null, tint = MutedForeground, modifier = Modifier.size(16.dp))
+
+                // Stage 2: Relayed via Peer
+                LifecycleStageItem(
+                    title = "Relayed via Peer",
+                    subtitle = "Mesh Hop",
+                    icon = Icons.Outlined.Sensors,
+                    isActive = stage == SosDeliveryStage.RELAYED_VIA_PEER || stage == SosDeliveryStage.ACKNOWLEDGED,
+                    isSuccess = stage == SosDeliveryStage.RELAYED_VIA_PEER || stage == SosDeliveryStage.ACKNOWLEDGED
+                )
+
+                Icon(Icons.Outlined.ArrowForward, contentDescription = null, tint = MutedForeground, modifier = Modifier.size(16.dp))
+
+                // Stage 3: Acknowledged by Rescue Team
+                LifecycleStageItem(
+                    title = "Acknowledged",
+                    subtitle = "Rescue Unit",
+                    icon = if (isAcknowledged) Icons.Outlined.Verified else Icons.Outlined.HourglassEmpty,
+                    isActive = isAcknowledged,
+                    isSuccess = isAcknowledged
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun LifecycleStageItem(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    isActive: Boolean,
+    isSuccess: Boolean
+) {
+    val color = if (isActive && isSuccess) Accent else if (isActive) Warning else MutedForeground
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .background(color.copy(alpha = 0.15f), CircleShape)
+                .border(1.dp, color.copy(alpha = 0.5f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(title, style = MaterialTheme.typography.labelSmall, color = if (isActive) Foreground else MutedForeground, fontWeight = FontWeight.Bold)
+        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MutedForeground, fontSize = 10.sp)
+    }
+}
+
+@Composable
+fun LocationConsentCard(consentEnabled: Boolean, onToggle: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .glassmorphism(shape = RoundedCornerShape(16.dp))
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Icon(
+                    imageVector = if (consentEnabled) Icons.Outlined.MyLocation else Icons.Outlined.LocationOff,
+                    contentDescription = null,
+                    tint = if (consentEnabled) Accent else MutedForeground,
+                    modifier = Modifier.size(24.dp)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column {
+                    Text(
+                        "Attach GPS Coordinates",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Foreground,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        if (consentEnabled) "Privacy consent: GPS snapshot included in SOS" else "Location excluded by user preference",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MutedForeground,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+            Switch(
+                checked = consentEnabled,
+                onCheckedChange = { onToggle() },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = Accent,
+                    uncheckedThumbColor = MutedForeground,
+                    uncheckedTrackColor = CardElevated
+                )
+            )
+        }
+    }
+}
+
+@Composable
 fun CategoryItem(category: SosCategory, selected: SosCategory?, modifier: Modifier = Modifier, onClick: (SosCategory) -> Unit) {
     val isSelected = category == selected
     val bgColor by animateColorAsState(
@@ -186,7 +363,7 @@ fun CategoryItem(category: SosCategory, selected: SosCategory?, modifier: Modifi
         label = "cat_border"
     )
 
-    androidx.compose.foundation.layout.Box(
+    Box(
         modifier = modifier
             .pressFeedback { onClick(category) }
             .background(bgColor, RoundedCornerShape(24.dp))
@@ -208,21 +385,27 @@ fun CategoryItem(category: SosCategory, selected: SosCategory?, modifier: Modifi
 }
 
 @Composable
-fun TelemetryDashboard(isBroadcasting: Boolean, activeNodes: Int) {
-    // Latency mock replaced with a stable placeholder until Phase 5 networking
-    val pingTime = if (activeNodes > 0) 42 else 0
-
+fun TelemetryDashboard(
+    isBroadcasting: Boolean,
+    activeNodes: Int,
+    connectionState: String,
+    gpsStatus: String
+) {
     Box(
         modifier = Modifier.fillMaxWidth().glassmorphism(shape = RoundedCornerShape(24.dp))
     ) {
         Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TelemetryData("NETWORK STATE", if (isBroadcasting) "TX_ACTIVE" else "STANDBY", if (isBroadcasting) SosRed else Accent, showPulse = true)
-                TelemetryData("MESH NODES", "$activeNodes ACTIVE", Foreground)
+                TelemetryData("CONNECTION", connectionState, Foreground)
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TelemetryData("AVG LATENCY", "${pingTime}ms", Foreground)
-                TelemetryData("GPS STATUS", "ACQUIRING...", Warning)
+                TelemetryData("PROTOCOL", "DTN STORE-FORWARD", Foreground)
+                TelemetryData(
+                    "GPS STATUS",
+                    gpsStatus,
+                    if (gpsStatus.startsWith("LIVE")) Accent else if (gpsStatus.startsWith("STALE")) Warning else MutedForeground
+                )
             }
         }
     }
@@ -251,17 +434,17 @@ fun TelemetryData(label: String, value: String, valueColor: Color, showPulse: Bo
 
 @Composable
 fun BlinkingDot(color: Color) {
-    val infiniteTransition = androidx.compose.animation.core.rememberInfiniteTransition(label = "pulse")
+    val infiniteTransition = rememberInfiniteTransition(label = "pulse")
     val alpha by infiniteTransition.animateFloat(
         initialValue = 0.2f,
         targetValue = 1f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = tween(800, easing = androidx.compose.animation.core.LinearEasing),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+        animationSpec = infiniteRepeatable(
+            animation = tween(800, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
         ),
         label = "pulse_alpha"
     )
-    androidx.compose.foundation.layout.Box(
+    Box(
         modifier = Modifier.size(8.dp).background(color.copy(alpha = alpha), CircleShape)
     )
 }
@@ -295,14 +478,13 @@ fun HoldToActivateButton(
     isBroadcasting: Boolean,
     isEnabled: Boolean,
     onActivate: () -> Unit,
-    onCancel: () -> Unit,
+    onRequestCancel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var isPressed by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf(0f) }
     val haptics = LocalHapticFeedback.current
 
-    // Animate progress smoothly back to 0 if released early
     val animatedProgress by animateFloatAsState(
         targetValue = progress,
         animationSpec = if (isPressed) tween(0) else spring(
@@ -312,33 +494,31 @@ fun HoldToActivateButton(
         label = "hold_progress"
     )
 
-    // Handle the holding logic
+    // Deliberate hold logic: strictly 3.0 seconds (3000L) to prevent panic or accidental pocket triggers
     LaunchedEffect(isPressed) {
         if (isPressed && !isBroadcasting && isEnabled) {
             val startTime = System.currentTimeMillis()
-            val holdDuration = 1500L // 1.5 seconds activation
-            var nextHapticThreshold = 0.2f
+            val holdDuration = 3000L // 3.0 seconds deliberate activation
+            var nextHapticThreshold = 0.15f
             
             while (progress < 1f) {
                 val elapsed = System.currentTimeMillis() - startTime
                 progress = (elapsed.toFloat() / holdDuration).coerceIn(0f, 1f)
                 
-                // Subtle haptic escalation
+                // Haptic escalation
                 if (progress >= nextHapticThreshold && progress < 1f) {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    // Haptic ticks get faster as you approach 100%
-                    nextHapticThreshold += if (progress < 0.6f) 0.2f else 0.15f
+                    nextHapticThreshold += if (progress < 0.6f) 0.15f else 0.10f
                 }
                 
                 if (progress >= 1f) {
-                    // Strong confirmation haptic
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     onActivate()
                     isPressed = false
                     progress = 0f
                     break
                 }
-                kotlinx.coroutines.delay(16) // ~60fps update
+                kotlinx.coroutines.delay(16) // ~60fps
             }
         } else if (!isPressed) {
             progress = 0f
@@ -347,12 +527,13 @@ fun HoldToActivateButton(
 
     Box(
         modifier = modifier
-            .size(240.dp) // Much larger touch target to accommodate the aura
+            .size(240.dp)
             .pointerInput(isBroadcasting, isEnabled) {
                 detectTapGestures(
                     onPress = {
                         if (isBroadcasting) {
-                            onCancel()
+                            // Guard against accidental single-tap cancellation during stress
+                            onRequestCancel()
                         } else if (isEnabled) {
                             isPressed = true
                             try {
@@ -366,7 +547,7 @@ fun HoldToActivateButton(
             },
         contentAlignment = Alignment.Center
     ) {
-        // Glowing Aura (breathes behind the button)
+        // Glowing Aura
         val auraAlpha by animateFloatAsState(
             targetValue = if (isBroadcasting) 0.5f else if (isEnabled && isPressed) 0.35f else if (isEnabled) 0.15f else 0f,
             animationSpec = tween(500),
@@ -384,7 +565,7 @@ fun HoldToActivateButton(
             )
         }
 
-        // Outer Hardware Bezel (Housing)
+        // Outer Hardware Bezel
         Box(
             modifier = Modifier
                 .size(186.dp)
@@ -393,18 +574,18 @@ fun HoldToActivateButton(
                 .border(1.dp, Border.copy(alpha = 0.5f), CircleShape)
         )
 
-        // Progress Ring Track (The deep dark hole)
+        // Progress Ring Track
         Box(
             modifier = Modifier
                 .size(160.dp)
                 .background(Background, CircleShape)
-                .border(3.dp, Color(0xFF0F0F0F), CircleShape) // Inner lip
+                .border(3.dp, Color(0xFF0F0F0F), CircleShape)
         )
         
-        // Active Progress Ring (Fills the groove)
+        // Active Progress Ring (3-second fill)
         if (!isBroadcasting && isEnabled) {
             CircularProgressIndicator(
-                progress = animatedProgress,
+                progress = { animatedProgress },
                 modifier = Modifier.size(160.dp),
                 color = SosRed,
                 strokeWidth = 6.dp,
@@ -413,7 +594,7 @@ fun HoldToActivateButton(
             )
         }
 
-        // Inner Circle / The Actual Button
+        // Inner Circle / Action Button
         val scale by animateFloatAsState(
             targetValue = if (isPressed && !isBroadcasting) 0.94f else 1f,
             animationSpec = spring(
@@ -423,7 +604,6 @@ fun HoldToActivateButton(
             label = "button_scale"
         )
         
-        // Define premium 3D radial gradients (convex lighting)
         val activeGradient = Brush.radialGradient(
             colors = listOf(Color(0xFFFF5252), Color(0xFF990000)),
             radius = 350f
@@ -440,7 +620,6 @@ fun HoldToActivateButton(
             modifier = Modifier
                 .size(136.dp)
                 .scale(scale)
-                // Strong drop shadow so the button floats over the deep dark hole
                 .shadow(elevation = if (isPressed) 4.dp else 16.dp, shape = CircleShape)
                 .background(
                     if (isBroadcasting) broadcastGradient 
@@ -450,7 +629,6 @@ fun HoldToActivateButton(
                 )
                 .border(
                     width = 1.5.dp,
-                    // Bright shiny rim when enabled, muted grey rim when disabled
                     color = if (isBroadcasting) SosRed.copy(alpha = 0.8f) else if (isEnabled) Color(0xFFFF8888) else Color(0xFF444444),
                     shape = CircleShape
                 ),

@@ -25,6 +25,8 @@ class ChatViewModel @Inject constructor(
 ) : ViewModel() {
     private val threadId: String = checkNotNull(savedStateHandle["threadId"])
 
+    val currentDeviceId: String = messagesRepository.getCurrentDeviceId()
+
     private val _thread = MutableStateFlow<MessageThread?>(null)
     val thread: StateFlow<MessageThread?> = _thread.asStateFlow()
 

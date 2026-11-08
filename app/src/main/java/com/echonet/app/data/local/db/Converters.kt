@@ -48,7 +48,8 @@ class Converters {
     fun fromMessageStatus(value: MessageStatus): String = value.name
 
     @TypeConverter
-    fun toMessageStatus(value: String): MessageStatus = MessageStatus.valueOf(value)
+    fun toMessageStatus(value: String): MessageStatus =
+        try { MessageStatus.valueOf(value) } catch (_: Exception) { MessageStatus.QUEUED }
 
     @TypeConverter
     fun fromMessageType(value: MessageType): String = value.name

@@ -77,18 +77,22 @@ class PriorityAndPacketStatusTest {
 
     @Test
     fun testPacketStatusLifecycleAndFallback() {
-        // Verify all 9 expected statuses exist
+        // Verify all 12 expected statuses exist
         val expectedStatuses = setOf(
+            PacketStatus.CREATION,
             PacketStatus.QUEUED,
             PacketStatus.STORED,
             PacketStatus.FORWARDING,
-            PacketStatus.RETRYING,
+            PacketStatus.RELAYED,
             PacketStatus.DELIVERED,
             PacketStatus.ACKNOWLEDGED,
             PacketStatus.EXPIRED,
             PacketStatus.CANCELLED,
-            PacketStatus.FAILED
+            PacketStatus.FAILED,
+            PacketStatus.UNKNOWN,
+            PacketStatus.RETRYING
         )
+        assertEquals(12, PacketStatus.entries.size)
         assertEquals(expectedStatuses, PacketStatus.entries.toSet())
 
         // Roundtrip each status
@@ -100,6 +104,34 @@ class PriorityAndPacketStatusTest {
 
         // Unknown status fallback
         assertEquals(PacketStatus.QUEUED, converters.toPacketStatus("UNKNOWN_NON_EXISTENT_STATUS"))
+    }
+
+    @Test
+    fun testMessageStatusLifecycleAndFallback() {
+        val expectedStatuses = setOf(
+            com.echonet.app.data.model.MessageStatus.SENT,
+            com.echonet.app.data.model.MessageStatus.QUEUED,
+            com.echonet.app.data.model.MessageStatus.RELAYED,
+            com.echonet.app.data.model.MessageStatus.DELIVERED,
+            com.echonet.app.data.model.MessageStatus.EXPIRED,
+            com.echonet.app.data.model.MessageStatus.CANCELLED,
+            com.echonet.app.data.model.MessageStatus.FAILED
+        )
+        assertEquals(expectedStatuses, com.echonet.app.data.model.MessageStatus.entries.toSet())
+
+        com.echonet.app.data.model.MessageStatus.entries.forEach { status ->
+            val strVal = converters.fromMessageStatus(status)
+            val decoded = converters.toMessageStatus(strVal)
+            assertEquals(status, decoded)
+        }
+
+        assertEquals(com.echonet.app.data.model.MessageStatus.QUEUED, converters.toMessageStatus("INVALID_MESSAGE_STATUS"))
+    }
+
+    @Test
+    fun testPriorityAliasInfo() {
+        assertEquals(Priority.INFORMATION, Priority.INFO)
+        assertEquals(4, Priority.INFO.value)
     }
 
     @Test

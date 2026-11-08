@@ -2,6 +2,7 @@ package com.echonet.app.data.local.db.entity
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import com.echonet.app.data.model.DTNPacket
 import com.echonet.app.data.model.PacketStatus
 import com.echonet.app.data.model.Priority
 
@@ -31,3 +32,44 @@ data class DTNPacketEntity(
     val destination: String get() = destinationNodeId
     val retries: Int get() = retryCount
 }
+
+fun DTNPacket.toEntity(status: PacketStatus = this.status): DTNPacketEntity {
+    val ttlMs = if (ttl < 10_000_000L) ttl * 1000L else ttl
+    return DTNPacketEntity(
+        packetId = packetId,
+        sourceNodeId = sourceNodeId,
+        destinationNodeId = destinationNodeId,
+        messageType = messageType,
+        priority = priority,
+        createdAt = createdAt,
+        ttl = ttl,
+        expiresAt = createdAt + ttlMs,
+        hopCount = hopCount,
+        maxHopCount = maxHopCount,
+        ackRequired = ackRequired,
+        retryCount = retryCount,
+        maxRetries = 10,
+        payload = payload,
+        nonce = nonce,
+        protocolVersion = protocolVersion,
+        status = status
+    )
+}
+
+fun DTNPacketEntity.toPacket(): DTNPacket = DTNPacket(
+    packetId = packetId,
+    sourceNodeId = sourceNodeId,
+    destinationNodeId = destinationNodeId,
+    messageType = messageType,
+    priority = priority,
+    createdAt = createdAt,
+    ttl = ttl,
+    hopCount = hopCount,
+    maxHopCount = maxHopCount,
+    ackRequired = ackRequired,
+    retryCount = retryCount,
+    payload = payload,
+    nonce = nonce,
+    protocolVersion = protocolVersion,
+    status = status
+)

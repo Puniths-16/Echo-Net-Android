@@ -3,14 +3,21 @@ package com.echonet.app.data.local.mesh
 import com.echonet.app.data.local.db.dao.DTNPacketDao
 import com.echonet.app.data.local.db.dao.ForwardingEventDao
 import com.echonet.app.data.local.db.dao.MeshNodeDao
+import com.echonet.app.data.local.db.dao.MessageDao
 import com.echonet.app.data.local.db.dao.PeerIdentityDao
 import com.echonet.app.data.local.db.dao.ResearchLogDao
+import com.echonet.app.data.local.db.dao.ThreadDao
 import com.echonet.app.data.local.db.entity.DTNPacketEntity
 import com.echonet.app.data.local.db.entity.ForwardingEventEntity
+import com.echonet.app.data.local.db.entity.MessageEntity
 import com.echonet.app.data.local.db.entity.PeerIdentityEntity
 import com.echonet.app.data.local.db.entity.ResearchLogEntity
+import com.echonet.app.data.local.db.entity.ThreadEntity
+import com.echonet.app.data.local.db.entity.toEntity
 import com.echonet.app.data.local.identity.IdentityManager
 import com.echonet.app.data.model.DTNPacket
+import com.echonet.app.data.model.MessageStatus
+import com.echonet.app.data.model.MessageType
 import com.echonet.app.data.model.PacketStatus
 import com.echonet.app.data.model.Priority
 import com.echonet.app.data.model.TrustState
@@ -31,6 +38,58 @@ data class HelloPayload(
     val publicKey: String, // Base64 encoded secp256r1 public key
     val capabilities: List<String> = listOf("WIFI_DIRECT", "BLE"),
     val deviceAddress: String? = null
+)
+
+/**
+ * Structured wire payload for persistent chat messages.
+ */
+data class ChatPayload(
+    val messageId: String,
+    val threadId: String,
+    val senderName: String,
+    val content: String,
+    val messageType: MessageType = MessageType.TEXT,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+/**
+ * Structured wire payload for end-to-end delivery acknowledgements.
+ */
+data class AckPayload(
+    val originalPacketId: String,
+    val originalSenderId: String = "",
+    val acknowledgedAt: Long = System.currentTimeMillis(),
+    val responderNodeId: String = "",
+    val responderName: String = ""
+)
+
+/**
+ * Structured wire payload for emergency distress broadcasts.
+ */
+data class SosPayload(
+    val category: String,
+    val timestamp: Long = System.currentTimeMillis(),
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val altitude: Double? = null,
+    val accuracyMeters: Float? = null,
+    val locationAgeMs: Long? = null,
+    val hasLocationConsent: Boolean = true,
+    val batteryLevel: Int = 100,
+    val senderNodeName: String = "",
+    val senderDeviceId: String = "",
+    val customNote: String? = null
+)
+
+/**
+ * Structured wire payload for authenticated emergency SOS cancellation.
+ */
+data class SosCancelPayload(
+    val targetSosPacketId: String,
+    val originatorDeviceId: String,
+    val cancelledAt: Long = System.currentTimeMillis(),
+    val reason: String = "User Cancelled",
+    val signature: String = ""
 )
 
 /**
@@ -56,7 +115,9 @@ class PacketForwardingEngine @Inject constructor(
     private val transportManager: WifiDirectTransportManager,
     private val peerIdentityDao: PeerIdentityDao? = null,
     private val wifiDirectDiscoveryManagerProvider: javax.inject.Provider<WifiDirectDiscoveryManager>? = null,
-    private val meshNodeDao: MeshNodeDao? = null
+    private val meshNodeDao: MeshNodeDao? = null,
+    private val messageDao: MessageDao? = null,
+    private val threadDao: ThreadDao? = null
 ) {
     private val peerIpToNodeId = ConcurrentHashMap<String, String>()
     private val nodeIdToPeerIp = ConcurrentHashMap<String, String>()
@@ -124,10 +185,15 @@ class PacketForwardingEngine @Inject constructor(
 
     companion object {
         const val MESSAGE_TYPE_HELLO = "HELLO"
+        const val MESSAGE_TYPE_CHAT = "CHAT"
+        const val MESSAGE_TYPE_ACK = "ACK"
+        const val MESSAGE_TYPE_SOS = "SOS"
+        const val MESSAGE_TYPE_SOS_CANCEL = "SOS_CANCEL"
     }
 
     /**
-     * Recovers packets stuck in FORWARDING on startup by resetting them to STORED.
+     * Recovers packets stuck in FORWARDING on startup by resetting them to STORED,
+     * and marks unacknowledged active expired packets as EXPIRED.
      */
     suspend fun startup() {
         val recoveredCount = dtnPacketDao.recoverStuckForwarding()
@@ -139,7 +205,15 @@ class PacketForwardingEngine @Inject constructor(
                 )
             )
         }
-        dtnPacketDao.deleteExpired(System.currentTimeMillis())
+        val expiredCount = dtnPacketDao.markExpired(System.currentTimeMillis())
+        if (expiredCount > 0) {
+            researchLogDao.insert(
+                ResearchLogEntity(
+                    eventType = "PACKET_EXPIRATION_BATCH",
+                    details = "Marked $expiredCount active expired packets as EXPIRED on startup"
+                )
+            )
+        }
     }
 
     /**
@@ -464,6 +538,10 @@ class PacketForwardingEngine @Inject constructor(
             if (isBroadcast) {
                 recordForwardedToPeer(peerNodeId, current.packetId)
             }
+            if (!isDirect) {
+                dtnPacketDao.updateStatus(current.packetId, PacketStatus.RELAYED)
+                messageDao?.updateStatus(current.packetId, MessageStatus.RELAYED)
+            }
             researchLogDao.insert(
                 ResearchLogEntity(
                     eventType = "PACKET_FORWARDED_SUCCESS",
@@ -560,5 +638,300 @@ class PacketForwardingEngine @Inject constructor(
 
         val best = candidates.firstOrNull() ?: return false
         return forwardSinglePacket(packet, best.peerIp, best.echoNetNodeId)
+    }
+
+    /**
+     * Durability-first packet submission.
+     * Inserts the packet into Room dtn_packets as QUEUED before evaluating connected peers or network transmission.
+     */
+    suspend fun submitPacket(packet: DTNPacket): Boolean {
+        val entity = packet.toEntity(status = PacketStatus.QUEUED)
+        dtnPacketDao.insert(entity)
+        researchLogDao.insert(
+            ResearchLogEntity(
+                eventType = "PACKET_QUEUED",
+                packetId = packet.packetId,
+                nodeId = packet.sourceNodeId,
+                details = "Packet queued for forwarding type=${packet.messageType} priority=${packet.priority.name} destination=${packet.destinationNodeId}"
+            )
+        )
+        return forwardPacketToBestRelay(entity)
+    }
+
+    /**
+     * Inbound packet dispatch pipeline for packets received from wire transport.
+     * Dispatches packets destined for local node or broadcast (CHAT, ACK, SOS, SOS_CANCEL),
+     * and relays/stores packets destined for intermediate/remote hops.
+     */
+    suspend fun onPacketReceived(packet: DTNPacket, peerIp: String? = null) {
+        val now = System.currentTimeMillis()
+        val localNodeId = identityManager.getDeviceId()
+
+        // 1. Duplicate suppression
+        if (isDuplicate(packet.packetId, packet.nonce)) {
+            researchLogDao.insert(
+                ResearchLogEntity(
+                    eventType = "PACKET_DUPLICATE_DROPPED",
+                    packetId = packet.packetId,
+                    nodeId = packet.sourceNodeId,
+                    details = "Dropped duplicate incoming packet ${packet.packetId} nonce=${packet.nonce}"
+                )
+            )
+            return
+        }
+        markSeen(packet.packetId, packet.nonce)
+
+        // 2. TTL & Expiration Check
+        val ttlMs = if (packet.ttl < 10_000_000L) packet.ttl * 1000L else packet.ttl
+        if (packet.ttl <= 0L || now > packet.createdAt + ttlMs) {
+            dtnPacketDao.updateStatus(packet.packetId, PacketStatus.EXPIRED)
+            researchLogDao.insert(
+                ResearchLogEntity(
+                    eventType = "PACKET_EXPIRED",
+                    packetId = packet.packetId,
+                    nodeId = packet.sourceNodeId,
+                    details = "Dropped expired incoming packet: ttl=${packet.ttl} createdAt=${packet.createdAt} now=$now"
+                )
+            )
+            return
+        }
+
+        // 3. Hop count check
+        if (packet.hopCount >= packet.maxHopCount) {
+            dtnPacketDao.updateStatus(packet.packetId, PacketStatus.FAILED)
+            researchLogDao.insert(
+                ResearchLogEntity(
+                    eventType = "PACKET_FAILED",
+                    packetId = packet.packetId,
+                    nodeId = packet.sourceNodeId,
+                    details = "Max hops exceeded on incoming packet: hopCount=${packet.hopCount} >= maxHopCount=${packet.maxHopCount}"
+                )
+            )
+            return
+        }
+
+        val isBroadcast = packet.destinationNodeId.equals("BROADCAST", ignoreCase = true)
+        val isForLocalNode = packet.destinationNodeId.equals(localNodeId, ignoreCase = true) || isBroadcast
+
+        if (isForLocalNode) {
+            when (packet.messageType) {
+                MESSAGE_TYPE_CHAT -> {
+                    var chatPayload: ChatPayload? = null
+                    try {
+                        chatPayload = gson.fromJson(packet.payload, ChatPayload::class.java)
+                    } catch (e: Exception) {
+                        researchLogDao.insert(
+                            ResearchLogEntity(
+                                eventType = "CHAT_PAYLOAD_PARSE_ERROR",
+                                packetId = packet.packetId,
+                                nodeId = packet.sourceNodeId,
+                                details = "Failed to parse ChatPayload: ${e.message}"
+                            )
+                        )
+                    }
+
+                    val msgContent = chatPayload?.content ?: packet.payload
+                    val msgSenderName = chatPayload?.senderName ?: packet.sourceNodeId.take(8)
+                    val msgType = chatPayload?.messageType ?: MessageType.TEXT
+                    val threadId = if (isBroadcast) "broadcast" else packet.sourceNodeId
+
+                    // Ensure ThreadEntity exists or increment unread
+                    if (threadDao != null) {
+                        val existingThread = threadDao.getById(threadId)
+                        if (existingThread == null) {
+                            threadDao.insert(
+                                ThreadEntity(
+                                    id = threadId,
+                                    name = if (isBroadcast) "Broadcast Mesh" else msgSenderName,
+                                    participants = listOf(localNodeId, packet.sourceNodeId),
+                                    unread = 1,
+                                    isGroup = isBroadcast,
+                                    createdAt = packet.createdAt
+                                )
+                            )
+                        } else {
+                            threadDao.incrementUnread(threadId)
+                        }
+                    }
+
+                    // Insert MessageEntity into messageDao with status DELIVERED
+                    messageDao?.insert(
+                        MessageEntity(
+                            id = chatPayload?.messageId ?: packet.packetId,
+                            threadId = threadId,
+                            fromId = packet.sourceNodeId,
+                            fromName = msgSenderName,
+                            content = msgContent,
+                            type = msgType,
+                            timestamp = chatPayload?.timestamp ?: packet.createdAt,
+                            status = MessageStatus.DELIVERED,
+                            hops = packet.hopCount,
+                            encrypted = false
+                        )
+                    )
+
+                    // Insert into dtn_packets with status DELIVERED
+                    dtnPacketDao.insert(packet.toEntity(status = PacketStatus.DELIVERED))
+
+                    researchLogDao.insert(
+                        ResearchLogEntity(
+                            eventType = "PACKET_DELIVERED",
+                            packetId = packet.packetId,
+                            nodeId = localNodeId,
+                            details = "Delivered CHAT packet to local node from ${packet.sourceNodeId}"
+                        )
+                    )
+
+                    // Return delivery ACK if unicast and ackRequired
+                    if (packet.ackRequired && !isBroadcast) {
+                        val ackPayload = AckPayload(
+                            originalPacketId = packet.packetId,
+                            originalSenderId = packet.sourceNodeId,
+                            acknowledgedAt = System.currentTimeMillis(),
+                            responderNodeId = localNodeId,
+                            responderName = identityManager.getNodeName()
+                        )
+                        val ackPacket = DTNPacket(
+                            packetId = UUID.randomUUID().toString(),
+                            sourceNodeId = localNodeId,
+                            destinationNodeId = packet.sourceNodeId,
+                            messageType = MESSAGE_TYPE_ACK,
+                            priority = Priority.NORMAL,
+                            payload = gson.toJson(ackPayload),
+                            ackRequired = false,
+                            status = PacketStatus.QUEUED
+                        )
+                        submitPacket(ackPacket)
+                    }
+                }
+                MESSAGE_TYPE_ACK -> {
+                    try {
+                        val ackPayload = gson.fromJson(packet.payload, AckPayload::class.java)
+                        if (ackPayload != null) {
+                            dtnPacketDao.updateStatus(ackPayload.originalPacketId, PacketStatus.ACKNOWLEDGED)
+                            messageDao?.updateStatus(ackPayload.originalPacketId, MessageStatus.DELIVERED)
+                            researchLogDao.insert(
+                                ResearchLogEntity(
+                                    eventType = "ACK_RECEIVED",
+                                    packetId = ackPayload.originalPacketId,
+                                    nodeId = packet.sourceNodeId,
+                                    details = "Received ACK from ${packet.sourceNodeId} for packet ${ackPayload.originalPacketId}"
+                                )
+                            )
+                        }
+                    } catch (e: Exception) {
+                        researchLogDao.insert(
+                            ResearchLogEntity(
+                                eventType = "ACK_PARSE_ERROR",
+                                packetId = packet.packetId,
+                                nodeId = packet.sourceNodeId,
+                                details = "Failed to parse AckPayload: ${e.message}"
+                            )
+                        )
+                    }
+                }
+                MESSAGE_TYPE_SOS -> {
+                    val alertContent = "EMERGENCY SOS: ${packet.payload}"
+                    messageDao?.insert(
+                        MessageEntity(
+                            id = packet.packetId,
+                            threadId = "emergency_sos",
+                            fromId = packet.sourceNodeId,
+                            fromName = "SOS Alert",
+                            content = alertContent,
+                            type = MessageType.SOS,
+                            timestamp = packet.createdAt,
+                            status = MessageStatus.DELIVERED,
+                            hops = packet.hopCount,
+                            encrypted = false
+                        )
+                    )
+                    dtnPacketDao.insert(packet.toEntity(status = PacketStatus.DELIVERED))
+
+                    researchLogDao.insert(
+                        ResearchLogEntity(
+                            eventType = "SOS_RECEIVED",
+                            packetId = packet.packetId,
+                            nodeId = packet.sourceNodeId,
+                            details = "Inbound SOS received from ${packet.sourceNodeId}"
+                        )
+                    )
+
+                    if (packet.ackRequired && !packet.sourceNodeId.equals(localNodeId, ignoreCase = true)) {
+                        val ackPayload = AckPayload(
+                            originalPacketId = packet.packetId,
+                            originalSenderId = packet.sourceNodeId,
+                            acknowledgedAt = System.currentTimeMillis(),
+                            responderNodeId = localNodeId,
+                            responderName = identityManager.getNodeName()
+                        )
+                        val ackPacket = DTNPacket(
+                            packetId = UUID.randomUUID().toString(),
+                            sourceNodeId = localNodeId,
+                            destinationNodeId = packet.sourceNodeId,
+                            messageType = MESSAGE_TYPE_ACK,
+                            priority = Priority.CRITICAL_SOS,
+                            payload = gson.toJson(ackPayload),
+                            ackRequired = false,
+                            status = PacketStatus.QUEUED
+                        )
+                        submitPacket(ackPacket)
+                    }
+                }
+                MESSAGE_TYPE_SOS_CANCEL -> {
+                    try {
+                        val cancelPayload = gson.fromJson(packet.payload, SosCancelPayload::class.java)
+                        if (cancelPayload != null) {
+                            messageDao?.updateStatus(cancelPayload.targetSosPacketId, MessageStatus.CANCELLED)
+                            dtnPacketDao.updateStatus(cancelPayload.targetSosPacketId, PacketStatus.CANCELLED)
+                            researchLogDao.insert(
+                                ResearchLogEntity(
+                                    eventType = "SOS_CANCEL_PROCESSED",
+                                    packetId = cancelPayload.targetSosPacketId,
+                                    nodeId = packet.sourceNodeId,
+                                    details = "Processed SOS cancellation for ${cancelPayload.targetSosPacketId} by originator ${cancelPayload.originatorDeviceId}"
+                                )
+                            )
+                        }
+                    } catch (e: Exception) {
+                        researchLogDao.insert(
+                            ResearchLogEntity(
+                                eventType = "SOS_CANCEL_PARSE_ERROR",
+                                packetId = packet.packetId,
+                                nodeId = packet.sourceNodeId,
+                                details = "Failed to parse SosCancelPayload: ${e.message}"
+                            )
+                        )
+                    }
+                }
+                else -> {
+                    // Standard delivery
+                    dtnPacketDao.insert(packet.toEntity(status = PacketStatus.DELIVERED))
+                    researchLogDao.insert(
+                        ResearchLogEntity(
+                            eventType = "PACKET_DELIVERED",
+                            packetId = packet.packetId,
+                            nodeId = localNodeId,
+                            details = "Packet delivered to destination node $localNodeId type=${packet.messageType}"
+                        )
+                    )
+                }
+            }
+        }
+
+        // 4. If packet is not for local node (or is broadcast destined for the whole mesh), store and forward
+        if (!packet.destinationNodeId.equals(localNodeId, ignoreCase = true)) {
+            val storedEntity = packet.toEntity(status = PacketStatus.STORED)
+            dtnPacketDao.insert(storedEntity)
+            researchLogDao.insert(
+                ResearchLogEntity(
+                    eventType = "PACKET_STORED",
+                    packetId = packet.packetId,
+                    nodeId = packet.sourceNodeId,
+                    details = "Packet stored for forwarding to ${packet.destinationNodeId}"
+                )
+            )
+            forwardPacketToBestRelay(storedEntity)
+        }
     }
 }

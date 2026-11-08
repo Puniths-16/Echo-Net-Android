@@ -96,7 +96,7 @@ fun ChatScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 itemsIndexed(messages) { index, msg ->
-                    val isOwn = msg.fromId == "node-self"
+                    val isOwn = msg.fromId == viewModel.currentDeviceId || msg.fromName == "You"
                 val previousMsg = messages.getOrNull(index + 1) // Chronologically older
                 val nextMsg = messages.getOrNull(index - 1)     // Chronologically newer
 
@@ -202,6 +202,9 @@ fun ChatScreen(
                                                 MessageStatus.QUEUED -> Icons.Outlined.Schedule
                                                 MessageStatus.RELAYED -> Icons.Outlined.Sensors
                                                 MessageStatus.DELIVERED -> Icons.Outlined.CheckCircle
+                                                MessageStatus.EXPIRED -> Icons.Outlined.TimerOff
+                                                MessageStatus.CANCELLED -> Icons.Outlined.Cancel
+                                                MessageStatus.FAILED -> Icons.Outlined.ErrorOutline
                                             }
                                             Icon(
                                                 statusIcon, 

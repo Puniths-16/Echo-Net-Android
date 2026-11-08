@@ -562,6 +562,47 @@ class PacketForwardingEngineTest {
             }
         }
 
+        override suspend fun updateStatusByPacketId(packetId: String, status: PacketStatus) {
+            updateStatus(packetId, status)
+        }
+
+        override suspend fun markAcknowledged(packetId: String): Int {
+            val existed = packets[packetId] != null
+            if (existed) {
+                packets[packetId] = packets[packetId]!!.copy(status = PacketStatus.ACKNOWLEDGED)
+                return 1
+            }
+            return 0
+        }
+
+        override suspend fun markRelayed(packetId: String): Int {
+            val existed = packets[packetId] != null
+            if (existed) {
+                packets[packetId] = packets[packetId]!!.copy(status = PacketStatus.RELAYED)
+                return 1
+            }
+            return 0
+        }
+
+        override suspend fun markExpired(now: Long): Int {
+            var count = 0
+            val terminalStatuses = setOf(
+                PacketStatus.DELIVERED,
+                PacketStatus.ACKNOWLEDGED,
+                PacketStatus.EXPIRED,
+                PacketStatus.FAILED,
+                PacketStatus.CANCELLED
+            )
+            packets.values.filter { it.expiresAt < now && it.status !in terminalStatuses }.forEach {
+                packets[it.packetId] = it.copy(status = PacketStatus.EXPIRED)
+                count++
+            }
+            return count
+        }
+
+        override fun getExpiredPackets(): Flow<List<DTNPacketEntity>> =
+            flowOf(packets.values.filter { it.status == PacketStatus.EXPIRED }.sortedByDescending { it.createdAt })
+
         override suspend fun incrementRetry(packetId: String) {}
         override suspend fun deleteDelivered() {
             packets.values.removeAll { it.status == PacketStatus.DELIVERED }
