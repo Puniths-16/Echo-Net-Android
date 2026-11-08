@@ -298,7 +298,7 @@ class StartTriageEngine @Inject constructor() {
                 )
             )
         }
-        if (lower.contains("triage green") || lower.contains("category green") || lower.contains("walking wounded")) {
+        if (lower.contains("triage green") || lower.contains("category green")) {
             return TriageResult(
                 category = TriageCategory.GREEN,
                 primaryReason = "Minor / Walking Wounded (GREEN) triage requested",
@@ -357,14 +357,9 @@ class StartTriageEngine @Inject constructor() {
         }
 
         // 3. Respiratory rate indicators (>30 or <10)
-        // Guard against heart rate / pulse rate collisions
-        val hasHeartRateContext = lower.contains("heart rate") || lower.contains("pulse rate") || lower.contains("pulse:") || lower.contains("heart:")
-        val rrMatch = if (!hasHeartRateContext) {
-            Regex("""(?:respiratory\s+rate|respiration\s+rate|breathing\s+rate|respirat\w*|breaths?\s*(?:/|\s*per\s*)\s*min(?:ute)?)\D*(\d{1,2})""").find(lower)
-                ?: Regex("""(\d{1,2})\s*(?:breaths?\s*(?:/|\s*per\s*)\s*min(?:ute)?|breaths\b)""").find(lower)
-        } else {
-            null
-        }
+        // Scoped regex extraction: isolates respiratory context without global heart rate suppression
+        val rrMatch = Regex("""\b(?:respiratory\s+rate|respiration\s+rate|breathing\s+rate|respirat\w*|resp\b|breaths?\b|rr\b)(?:[\s:]+(?:is|at|of|approx\w*|around|about))*[\s:]*[:=-]?[\s:]*\b(\d{1,2})\b(?:\s*(?:breaths?\s*(?:/|\s*per\s*)\s*min(?:ute)?|breaths\b|bpm\b|rpm\b|/min\b))?""").find(lower)
+            ?: Regex("""\b(\d{1,2})\s*(?:breaths?\s*(?:/|\s*per\s*|\s*a\s*)\s*min(?:ute)?|breaths\b|rpm\b)""").find(lower)
 
         if (rrMatch != null) {
             val rate = rrMatch.groupValues[1].toIntOrNull()

@@ -90,7 +90,7 @@ object EmergencyProtocols {
             category = EmergencyCategory.MEDICAL,
             title = "CPR (Cardiopulmonary Resuscitation)",
             triggerKeywords = listOf(
-                "cpr", "heart stop", "not breathing", "cardiac", "no pulse", "chest compression", "cardiac arrest"
+                "cpr", "heart stop", "not breathing", "cardiac", "no pulse", "chest compression", "cardiac arrest", "resuscitat", "resuscitation"
             ),
             shortInstructions = """
                 |1. **Check response** — tap shoulders, shout "Can you hear me?"

@@ -71,6 +71,9 @@ class AiRoutingAndSafetyTest {
         val emergencyTestQueries = listOf(
             "how to stop arterial bleeding" to "med_bleeding",
             "victim has stopped breathing, start CPR" to "med_cpr",
+            "resuscitation needed immediately, patient collapsed" to "med_cpr",
+            "how to do resuscitation" to "med_cpr",
+            "mouth to mouth resuscitation" to "med_cpr",
             "how to treat a severe thermal burn" to "med_burns",
             "bone snap broken bone splinting" to "med_fracture",
             "person is choking and airway blocked" to "med_choking",

@@ -345,6 +345,9 @@ class StartTriageEngineTest {
         assertNull(triageEngine.evaluateQuery("need chest compressions and CPR instructions"))
         assertNull(triageEngine.evaluateQuery("cardiac arrest victim stopped breathing"))
         assertNull(triageEngine.evaluateQuery("how to resuscitate child CPR"))
+        assertNull(triageEngine.evaluateQuery("resuscitation needed immediately, patient collapsed"))
+        assertNull(triageEngine.evaluateQuery("how to do resuscitation"))
+        assertNull(triageEngine.evaluateQuery("how to resuscitate casualty"))
     }
 
     @Test
@@ -371,5 +374,30 @@ class StartTriageEngineTest {
         assertNotNull(result)
         assertEquals(TriageCategory.RED, result!!.category)
         assertTrue(result.immediateInterventions.any { it.contains("tourniquet", ignoreCase = true) })
+
+        val walkingWoundedBleeding = triageEngine.evaluateQuery("walking wounded with severe arterial bleeding")
+        assertNotNull(walkingWoundedBleeding)
+        assertEquals(TriageCategory.RED, walkingWoundedBleeding!!.category)
+        assertTrue(walkingWoundedBleeding.immediateInterventions.any { it.contains("tourniquet", ignoreCase = true) })
+
+        val walkingWoundedNoBleed = triageEngine.evaluateQuery("walking wounded casualty")
+        assertNotNull(walkingWoundedNoBleed)
+        assertEquals(TriageCategory.GREEN, walkingWoundedNoBleed!!.category)
+    }
+
+    @Test
+    fun testCombinedVitalsDetectsTachypneaRedWhileIgnoringHeartRate() {
+        val combined1 = triageEngine.evaluateQuery("patient vitals: heart rate 75 bpm, respiratory rate 35 bpm")
+        assertNotNull(combined1)
+        assertEquals(TriageCategory.RED, combined1!!.category)
+        assertTrue(combined1.primaryReason.contains("tachypnea", ignoreCase = true))
+
+        val combined2 = triageEngine.evaluateQuery("heart rate 120 bpm, pulse 120, breaths 32 per min")
+        assertNotNull(combined2)
+        assertEquals(TriageCategory.RED, combined2!!.category)
+        assertTrue(combined2.primaryReason.contains("tachypnea", ignoreCase = true))
+
+        val isolatedHr = triageEngine.evaluateQuery("heart rate 75 bpm")
+        assertNull(isolatedHr)
     }
 }
