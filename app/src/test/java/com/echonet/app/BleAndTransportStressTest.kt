@@ -11,7 +11,7 @@ import com.echonet.app.data.local.mesh.ble.BlePeerAgingEngine
 import com.echonet.app.data.model.DTNPacket
 import com.echonet.app.data.model.NodeRole
 import com.echonet.app.data.model.NodeState
-import com.echonet.app.data.model.PacketPriority
+import com.echonet.app.data.model.Priority
 import com.echonet.app.data.model.TransportState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
@@ -594,7 +594,7 @@ class BleAndTransportStressTest {
             sourceNodeId = "local-node",
             destinationNodeId = "peer-dest",
             messageType = "DATA",
-            priority = PacketPriority.NORMAL,
+            priority = Priority.NORMAL,
             createdAt = System.currentTimeMillis(),
             ttl = 300,
             hopCount = 0,

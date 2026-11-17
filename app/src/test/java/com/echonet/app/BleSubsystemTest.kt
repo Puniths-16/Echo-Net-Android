@@ -1,6 +1,7 @@
 package com.echonet.app
 
 import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
 import android.bluetooth.le.ScanCallback
 import com.echonet.app.data.local.db.dao.MeshNodeDao
@@ -118,34 +119,82 @@ class BleSubsystemTest {
 
     @Test
     fun testAdvertiseSettingsModes() {
-        // Battery saver throttles to LOW_POWER
-        val throttled = BleAdvertiserManager.buildAdvertiseSettings(isCrisisMode = true, isBatterySaver = true)
-        assertEquals(AdvertiseSettings.ADVERTISE_MODE_LOW_POWER, throttled.mode)
-        assertEquals(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM, throttled.txPowerLevel)
+        mockkConstructor(AdvertiseSettings.Builder::class)
+        try {
+            var capturedMode = -1
+            var capturedTxPower = -1
+            every { anyConstructed<AdvertiseSettings.Builder>().setAdvertiseMode(any()) } answers {
+                capturedMode = firstArg()
+                self as AdvertiseSettings.Builder
+            }
+            every { anyConstructed<AdvertiseSettings.Builder>().setTxPowerLevel(any()) } answers {
+                capturedTxPower = firstArg()
+                self as AdvertiseSettings.Builder
+            }
+            every { anyConstructed<AdvertiseSettings.Builder>().setConnectable(any()) } answers { self as AdvertiseSettings.Builder }
+            every { anyConstructed<AdvertiseSettings.Builder>().setTimeout(any()) } answers { self as AdvertiseSettings.Builder }
+            every { anyConstructed<AdvertiseSettings.Builder>().build() } answers {
+                val s = mockk<AdvertiseSettings>()
+                every { s.mode } returns capturedMode
+                every { s.txPowerLevel } returns capturedTxPower
+                s
+            }
 
-        // Peacetime normal uses LOW_POWER
-        val peacetime = BleAdvertiserManager.buildAdvertiseSettings(isCrisisMode = false, isBatterySaver = false)
-        assertEquals(AdvertiseSettings.ADVERTISE_MODE_LOW_POWER, peacetime.mode)
+            // Battery saver throttles to LOW_POWER
+            val throttled = BleAdvertiserManager.buildAdvertiseSettings(isCrisisMode = true, isBatterySaver = true)
+            assertEquals(AdvertiseSettings.ADVERTISE_MODE_LOW_POWER, throttled.mode)
+            assertEquals(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM, throttled.txPowerLevel)
 
-        // Crisis mode unthrottled uses BALANCED and HIGH power
-        val crisis = BleAdvertiserManager.buildAdvertiseSettings(isCrisisMode = true, isBatterySaver = false)
-        assertEquals(AdvertiseSettings.ADVERTISE_MODE_BALANCED, crisis.mode)
-        assertEquals(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH, crisis.txPowerLevel)
+            // Peacetime normal uses LOW_POWER
+            val peacetime = BleAdvertiserManager.buildAdvertiseSettings(isCrisisMode = false, isBatterySaver = false)
+            assertEquals(AdvertiseSettings.ADVERTISE_MODE_LOW_POWER, peacetime.mode)
+
+            // Crisis mode unthrottled uses BALANCED and HIGH power
+            val crisis = BleAdvertiserManager.buildAdvertiseSettings(isCrisisMode = true, isBatterySaver = false)
+            assertEquals(AdvertiseSettings.ADVERTISE_MODE_BALANCED, crisis.mode)
+            assertEquals(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH, crisis.txPowerLevel)
+        } finally {
+            unmockkConstructor(AdvertiseSettings.Builder::class)
+        }
     }
 
     @Test
     fun testAdvertiseDataExcludesDeviceName() {
-        val payload = BleBeaconPayload(
-            shortId = "DEADBEEF",
-            capabilities = BleCapabilities(relay = true)
-        )
-        val advData = BleAdvertiserManager.buildAdvertiseData(payload)
-        // Device name is excluded from primary advertisement to prevent 31-byte limit overflow
-        assertFalse(advData.includeDeviceName)
-        assertFalse(advData.includeTxPowerLevel)
+        mockkConstructor(AdvertiseData.Builder::class)
+        try {
+            var capturedIncludeName = true
+            var capturedIncludeTxPower = true
+            every { anyConstructed<AdvertiseData.Builder>().setIncludeDeviceName(any()) } answers {
+                capturedIncludeName = firstArg()
+                self as AdvertiseData.Builder
+            }
+            every { anyConstructed<AdvertiseData.Builder>().setIncludeTxPowerLevel(any()) } answers {
+                capturedIncludeTxPower = firstArg()
+                self as AdvertiseData.Builder
+            }
+            every { anyConstructed<AdvertiseData.Builder>().addServiceUuid(any()) } answers { self as AdvertiseData.Builder }
+            every { anyConstructed<AdvertiseData.Builder>().addServiceData(any(), any()) } answers { self as AdvertiseData.Builder }
+            every { anyConstructed<AdvertiseData.Builder>().build() } answers {
+                val d = mockk<AdvertiseData>()
+                every { d.includeDeviceName } returns capturedIncludeName
+                every { d.includeTxPowerLevel } returns capturedIncludeTxPower
+                d
+            }
 
-        val scanResp = BleAdvertiserManager.buildScanResponse("Crisis-Node-Alpha")
-        assertTrue(scanResp.includeDeviceName)
+            val payload = BleBeaconPayload(
+                shortId = "DEADBEEF",
+                capabilities = BleCapabilities(relay = true)
+            )
+            val advData = BleAdvertiserManager.buildAdvertiseData(payload)
+            // Device name is excluded from primary advertisement to prevent 31-byte limit overflow
+            assertFalse(advData.includeDeviceName)
+            assertFalse(advData.includeTxPowerLevel)
+
+            val scanResp = BleAdvertiserManager.buildScanResponse("Crisis-Node-Alpha")
+            assertTrue(scanResp.includeDeviceName)
+        } finally {
+            unmockkConstructor(AdvertiseData.Builder::class)
+        }
     }
 
     @Test

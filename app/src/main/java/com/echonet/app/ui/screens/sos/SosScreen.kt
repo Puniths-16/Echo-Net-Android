@@ -2,6 +2,7 @@ package com.echonet.app.ui.screens.sos
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -106,22 +107,58 @@ fun SosScreen(viewModel: SosViewModel = hiltViewModel()) {
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp)
     ) {
-        // Header
+        // Top Header
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("SOS", style = MaterialTheme.typography.headlineLarge, color = Foreground)
-                if (isBroadcasting) {
-                    Surface(shape = CircleShape, color = SosGlow) {
-                        Text(
-                            "BROADCASTING",
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SosRed
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("SOS", style = MaterialTheme.typography.headlineLarge, color = Foreground)
+                    if (isBroadcasting) {
+                        Surface(shape = CircleShape, color = SosGlow) {
+                            Text(
+                                "BROADCASTING",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SosRed
+                            )
+                        }
+                    }
+                }
+
+                // Prominent Evaluator Demonstration Mode Banner
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFF261E08),
+                    border = BorderStroke(1.dp, Color(0xFFF59E0B)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = null,
+                            tint = Color(0xFFF59E0B),
+                            modifier = Modifier.size(20.dp)
                         )
+                        Column {
+                            Text(
+                                "[DEMO SIMULATION MODE]",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFF59E0B)
+                            )
+                            Text(
+                                "Evaluator sandbox: No live 911 or real emergency services are contacted.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFD1D5DB)
+                            )
+                        }
                     }
                 }
             }
@@ -142,7 +179,8 @@ fun SosScreen(viewModel: SosViewModel = hiltViewModel()) {
             item {
                 SosDeliveryLifecycleCard(
                     stage = deliveryStage,
-                    isAcknowledged = isAcknowledged
+                    isAcknowledged = isAcknowledged,
+                    onAdvanceStage = { viewModel.advanceDemoLifecycle() }
                 )
             }
         }
@@ -222,20 +260,42 @@ fun SosScreen(viewModel: SosViewModel = hiltViewModel()) {
 }
 
 @Composable
-fun SosDeliveryLifecycleCard(stage: SosDeliveryStage, isAcknowledged: Boolean) {
+fun SosDeliveryLifecycleCard(
+    stage: SosDeliveryStage,
+    isAcknowledged: Boolean,
+    onAdvanceStage: () -> Unit
+) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .glassmorphism(shape = RoundedCornerShape(20.dp))
             .padding(16.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(
-                "DELIVERY LIFECYCLE",
-                style = MaterialTheme.typography.labelSmall,
-                color = MutedForeground,
-                letterSpacing = 1.5.sp
-            )
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "DELIVERY LIFECYCLE (3-STAGE DTN)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MutedForeground,
+                    letterSpacing = 1.5.sp
+                )
+                Text(
+                    text = when (stage) {
+                        SosDeliveryStage.STORED_LOCALLY -> "STAGE 1/3: LOCAL ROOM"
+                        SosDeliveryStage.RELAYED_VIA_PEER -> "STAGE 2/3: RELAYED"
+                        SosDeliveryStage.ACKNOWLEDGED -> "STAGE 3/3: ACKNOWLEDGED"
+                        SosDeliveryStage.IDLE -> "IDLE"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isAcknowledged) Accent else Warning,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -271,6 +331,51 @@ fun SosDeliveryLifecycleCard(stage: SosDeliveryStage, isAcknowledged: Boolean) {
                     isActive = isAcknowledged,
                     isSuccess = isAcknowledged
                 )
+            }
+
+            // Interactive Evaluator Stepper
+            if (stage == SosDeliveryStage.STORED_LOCALLY) {
+                Button(
+                    onClick = onAdvanceStage,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = SignalDark),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Outlined.Sensors, contentDescription = null, tint = Signal, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Simulate Relay via Peer (Drone Relay Beta)", color = Foreground, style = MaterialTheme.typography.labelMedium)
+                }
+            } else if (stage == SosDeliveryStage.RELAYED_VIA_PEER) {
+                Button(
+                    onClick = onAdvanceStage,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentDark),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Outlined.Verified, contentDescription = null, tint = Accent, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Simulate Rescue ACK (Command Post Alpha)", color = Foreground, style = MaterialTheme.typography.labelMedium)
+                }
+            } else if (stage == SosDeliveryStage.ACKNOWLEDGED) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Accent.copy(alpha = 0.15f),
+                    border = BorderStroke(1.dp, Accent.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Outlined.Verified, contentDescription = null, tint = Accent, modifier = Modifier.size(18.dp))
+                        Text(
+                            "Rescue Unit Dispatched. Incident Command verified SOS distress coordinates.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Accent
+                        )
+                    }
+                }
             }
         }
     }

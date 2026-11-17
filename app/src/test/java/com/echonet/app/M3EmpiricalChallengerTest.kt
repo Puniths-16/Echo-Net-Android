@@ -3,7 +3,7 @@ package com.echonet.app
 import com.echonet.app.data.local.db.Converters
 import com.echonet.app.data.local.db.dao.*
 import com.echonet.app.data.local.db.entity.*
-import com.echonet.app.data.local.identity.DeviceIdentity
+import com.echonet.app.data.model.DeviceIdentity
 import com.echonet.app.data.local.identity.IdentityManager
 import com.echonet.app.data.local.mesh.*
 import com.echonet.app.data.model.*
@@ -405,6 +405,8 @@ class M3EmpiricalChallengerTest {
         )
 
         // Node B forwards to Node C
+        destEngine.registerPeerNodeId("192.168.49.20", nodeB)
+        destTransport.sendSuccess = true
         val packetAtHop1 = packet.copy(hopCount = 1)
         destEngine.onPacketReceived(packetAtHop1, "192.168.49.20")
 
@@ -684,10 +686,10 @@ class M3EmpiricalChallengerTest {
     class FakeResearchLogDao : ResearchLogDao {
         val logs = mutableListOf<ResearchLogEntity>()
         override suspend fun insert(log: ResearchLogEntity) { logs.add(log) }
+        override suspend fun insertAll(logs: List<ResearchLogEntity>) { this.logs.addAll(logs) }
         override fun getAllLogs(): Flow<List<ResearchLogEntity>> = flowOf(logs)
         override fun getLogsByType(eventType: String): Flow<List<ResearchLogEntity>> = flowOf(logs.filter { it.eventType == eventType })
-        override suspend fun getLogsCount(): Int = logs.size
-        override suspend fun deleteOlderThan(cutoffTime: Long): Int = 0
+        override suspend fun deleteAll() { logs.clear() }
     }
 
     class FakeForwardingEventDao : ForwardingEventDao {
@@ -696,15 +698,14 @@ class M3EmpiricalChallengerTest {
         override suspend fun insertAll(events: List<ForwardingEventEntity>) { this.events.addAll(events) }
         override fun getEventsForPacket(packetId: String): Flow<List<ForwardingEventEntity>> = flowOf(events.filter { it.packetId == packetId })
         override fun getAllEvents(): Flow<List<ForwardingEventEntity>> = flowOf(events)
-        override suspend fun deleteOlderThan(cutoffTime: Long): Int = 0
+        override suspend fun deleteAll() { events.clear() }
     }
 
     class FakeIdentityManager(private val deviceId: String, private val nodeName: String = "TestNode") : IdentityManager(
         android.content.ContextWrapper(null)
     ) {
-        override fun getDeviceId(): String = deviceId
-        override fun getNodeName(): String = nodeName
-        override fun getIdentitySync(): DeviceIdentity = DeviceIdentity(deviceId, nodeName, ByteArray(0))
+        override suspend fun getDeviceId(): String = deviceId
+        override suspend fun getNodeName(): String = nodeName
         override fun deriveSharedSecret(peerPublicKey: ByteArray): ByteArray? = ByteArray(32) { 0x42 }
     }
 

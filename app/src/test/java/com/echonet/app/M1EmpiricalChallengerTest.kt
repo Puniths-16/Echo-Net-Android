@@ -57,6 +57,7 @@ class M1EmpiricalChallengerTest {
         val peers = ConcurrentHashMap<String, PeerIdentityEntity>()
         private val peersFlow = MutableStateFlow<List<PeerIdentityEntity>>(emptyList())
 
+        @Synchronized
         private fun notifyChange() {
             peersFlow.value = peers.values.toList()
         }
@@ -67,41 +68,55 @@ class M1EmpiricalChallengerTest {
         override fun getPeersByTrustState(state: TrustState): Flow<List<PeerIdentityEntity>> =
             peersFlow.map { list -> list.filter { it.trustState == state } }
         override suspend fun upsert(peer: PeerIdentityEntity) {
-            peers[peer.deviceId] = peer
-            notifyChange()
+            synchronized(this) {
+                peers[peer.deviceId] = peer
+                peersFlow.value = peers.values.toList()
+            }
         }
         override suspend fun updateSessionKey(deviceId: String, sessionKey: ByteArray) {
-            peers[deviceId]?.let {
-                peers[deviceId] = it.copy(sessionKey = sessionKey, keyExchangeComplete = true)
-                notifyChange()
+            synchronized(this) {
+                peers[deviceId]?.let {
+                    peers[deviceId] = it.copy(sessionKey = sessionKey, keyExchangeComplete = true)
+                    peersFlow.value = peers.values.toList()
+                }
             }
         }
         override suspend fun updateLastSeen(deviceId: String, timestamp: Long) {
-            peers[deviceId]?.let {
-                peers[deviceId] = it.copy(lastSeen = timestamp)
-                notifyChange()
+            synchronized(this) {
+                peers[deviceId]?.let {
+                    peers[deviceId] = it.copy(lastSeen = timestamp)
+                    peersFlow.value = peers.values.toList()
+                }
             }
         }
         override suspend fun updateTrust(deviceId: String, trusted: Boolean) {
-            peers[deviceId]?.let {
-                peers[deviceId] = it.copy(trusted = trusted)
-                notifyChange()
+            synchronized(this) {
+                peers[deviceId]?.let {
+                    peers[deviceId] = it.copy(trusted = trusted)
+                    peersFlow.value = peers.values.toList()
+                }
             }
         }
         override suspend fun updateTrustState(deviceId: String, trustState: TrustState, trusted: Boolean) {
-            peers[deviceId]?.let {
-                peers[deviceId] = it.copy(trustState = trustState, trusted = trusted)
-                notifyChange()
+            synchronized(this) {
+                peers[deviceId]?.let {
+                    peers[deviceId] = it.copy(trustState = trustState, trusted = trusted)
+                    peersFlow.value = peers.values.toList()
+                }
             }
         }
         override suspend fun getById(deviceId: String): PeerIdentityEntity? = peers[deviceId]
         override suspend fun delete(deviceId: String) {
-            peers.remove(deviceId)
-            notifyChange()
+            synchronized(this) {
+                peers.remove(deviceId)
+                peersFlow.value = peers.values.toList()
+            }
         }
         override suspend fun deleteAll() {
-            peers.clear()
-            notifyChange()
+            synchronized(this) {
+                peers.clear()
+                peersFlow.value = peers.values.toList()
+            }
         }
     }
 
@@ -405,7 +420,7 @@ class M1EmpiricalChallengerTest {
             jobs.awaitAll()
         }
 
-        val allPeers = fakeDao.getAllPeers().first()
+        val allPeers = fakeDao.peers.values.toList()
         assertEquals(coroutineCount, allPeers.size)
 
         // Verify across all concurrent operations, NOT A SINGLE PEER gained trusted = true

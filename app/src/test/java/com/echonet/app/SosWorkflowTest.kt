@@ -20,7 +20,10 @@ import io.mockk.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -266,19 +269,66 @@ class SosWorkflowTest {
 
     @Test
     fun testTruthfulTelemetryDisplaysAuthenticStates() = runTest {
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.authenticConnectionState.collect()
+        }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.authenticGpsStatus.collect()
+        }
+
         // Initial state: no nodes, GPS enabled
         assertEquals("AWAITING CONTACT", viewModel.authenticConnectionState.value)
+        assertEquals("GPS SEARCHING...", viewModel.authenticGpsStatus.value)
+
+        // Trigger SOS with live GPS fix
+        viewModel.broadcastSos("Telemetry Test")
+        advanceUntilIdle()
         assertTrue(viewModel.authenticGpsStatus.value.startsWith("LIVE GPS"))
 
         // Add 1 node -> DIRECT PEER
-        networkStateFlow.value = NetworkState(nodes = listOf(MeshNode("peer-1", "Peer 1", NodeRole.ENDPOINT, NodeState.CONNECTED)))
+        networkStateFlow.value = NetworkState(nodes = listOf(
+            MeshNode(
+                id = "peer-1",
+                name = "Peer 1",
+                distance = 10.0,
+                signalStrength = -60,
+                battery = 80,
+                hopCount = 1,
+                role = NodeRole.ENDPOINT,
+                lastSeen = System.currentTimeMillis(),
+                isGateway = false,
+                state = NodeState.CONNECTED
+            )
+        ))
         advanceUntilIdle()
         assertEquals("DIRECT PEER", viewModel.authenticConnectionState.value)
 
         // Add 2 nodes -> DTN MESH RELAY
         networkStateFlow.value = NetworkState(nodes = listOf(
-            MeshNode("peer-1", "Peer 1", NodeRole.ENDPOINT, NodeState.CONNECTED),
-            MeshNode("peer-2", "Peer 2", NodeRole.RELAY, NodeState.CONNECTED)
+            MeshNode(
+                id = "peer-1",
+                name = "Peer 1",
+                distance = 10.0,
+                signalStrength = -60,
+                battery = 80,
+                hopCount = 1,
+                role = NodeRole.ENDPOINT,
+                lastSeen = System.currentTimeMillis(),
+                isGateway = false,
+                state = NodeState.CONNECTED
+            ),
+            MeshNode(
+                id = "peer-2",
+                name = "Peer 2",
+                distance = 25.0,
+                signalStrength = -75,
+                battery = 70,
+                hopCount = 2,
+                role = NodeRole.RELAY,
+                lastSeen = System.currentTimeMillis(),
+                isGateway = false,
+                state = NodeState.CONNECTED
+            )
         ))
         advanceUntilIdle()
         assertEquals("DTN MESH RELAY (2 NODES)", viewModel.authenticConnectionState.value)

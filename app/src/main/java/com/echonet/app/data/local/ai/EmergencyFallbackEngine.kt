@@ -123,6 +123,13 @@ class EmergencyFallbackEngine @Inject constructor(
     }
 
     /**
+     * Evaluates structured START triage assessment input.
+     */
+    fun evaluateTriage(input: TriageAssessmentInput): TriageResult {
+        return startTriageEngine.evaluate(input)
+    }
+
+    /**
      * Finds the most critical matching [EmergencyProtocol] for the given query.
      */
     fun findProtocol(query: String): EmergencyProtocol? {
@@ -160,7 +167,7 @@ class EmergencyFallbackEngine @Inject constructor(
     /**
      * Returns the appropriate emoji icon for a given [EmergencyCategory].
      */
-    private fun getCategoryIcon(category: EmergencyCategory): String {
+    fun getCategoryIcon(category: EmergencyCategory): String {
         return when (category) {
             EmergencyCategory.MEDICAL -> "🏥"
             EmergencyCategory.SURVIVAL -> "🏕️"

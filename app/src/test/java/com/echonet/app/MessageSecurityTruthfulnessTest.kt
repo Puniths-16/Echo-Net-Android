@@ -92,7 +92,7 @@ class MessageSecurityTruthfulnessTest {
         repository.sendMessage("thread-100", "Critical update")
         testScheduler.advanceUntilIdle()
 
-        coVerify(exactly = 1) { messageDao.insert(any()) }
+        coVerify(timeout = 2000, exactly = 1) { messageDao.insert(capture(slot)) }
 
         val captured = slot.captured
         // Decoupled from hardcoded mock "node-self"

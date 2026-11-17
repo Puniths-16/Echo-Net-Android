@@ -435,7 +435,7 @@ class PacketForwardingEngine @Inject constructor(
         }
 
         // 2. Hop Count Check
-        val newHopCount = if (isBroadcast && current.status == PacketStatus.FORWARDING) {
+        val newHopCount = if (isBroadcast && (current.status == PacketStatus.FORWARDING || current.status == PacketStatus.RELAYED)) {
             current.hopCount
         } else {
             current.hopCount + 1

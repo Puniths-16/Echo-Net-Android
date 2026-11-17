@@ -268,6 +268,25 @@ class StartTriageEngine @Inject constructor() {
             return null
         }
 
+        // 0.1 General START Triage inquiry
+        if (lower == "start triage" || lower == "triage" || lower == "start triage assessment" || lower == "triage protocol" || lower.startsWith("start triage")) {
+            return TriageResult(
+                category = TriageCategory.RED,
+                primaryReason = "START (Simple Triage and Rapid Treatment) Algorithm Activated",
+                immediateInterventions = listOf(
+                    "Step 1 - Ambulation: Direct all walking wounded to a safe casualty collection area (GREEN)",
+                    "Step 2 - Respiration: If not breathing, manually open airway (Head-Tilt/Chin-Lift). If breathing resumes = RED (Immediate). If no respiration = BLACK (Expectant). If rate > 30 bpm = RED",
+                    "Step 3 - Perfusion: Assess radial pulse. If absent or capillary refill > 2 sec = RED. Control catastrophic bleeding immediately with tourniquet or direct pressure",
+                    "Step 4 - Mental Status: Ask to follow simple commands (e.g. 'squeeze hand'). If unable to follow commands = RED. If can obey commands = YELLOW (Delayed)"
+                ),
+                followUpInstructions = listOf(
+                    "Select an interactive assessment below to input specific victim vitals",
+                    "Apply standard color-coded disaster triage tags (Red / Yellow / Green / Black)",
+                    "RED casualties receive immediate priority transport to advanced care"
+                )
+            )
+        }
+
         // 1. Explicit Triage Tag queries
         if (lower.contains("triage red") || lower.contains("category red") || lower.contains("immediate triage")) {
             return TriageResult(

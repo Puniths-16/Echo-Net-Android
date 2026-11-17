@@ -246,6 +246,48 @@ class SosViewModel @Inject constructor(
     }
 
     /**
+     * Demonstration Lifecycle Stepper:
+     * Advances the demonstration SOS through its 3-stage delivery lifecycle:
+     * STORED_LOCALLY -> RELAYED_VIA_PEER -> ACKNOWLEDGED
+     * Updates Room persistence (DTNPacketDao & MessageDao) and logs research events.
+     */
+    fun advanceDemoLifecycle() {
+        val sosPacketId = _activeSosPacketId.value ?: return
+        viewModelScope.launch {
+            when (_deliveryStage.value) {
+                SosDeliveryStage.STORED_LOCALLY -> {
+                    dtnPacketDao.updateStatus(sosPacketId, PacketStatus.RELAYED)
+                    messageDao.updateStatus(sosPacketId, MessageStatus.RELAYED)
+                    _deliveryStage.value = SosDeliveryStage.RELAYED_VIA_PEER
+                    researchLogDao.insert(
+                        ResearchLogEntity(
+                            eventType = "DEMO_RELAYED_VIA_PEER",
+                            packetId = sosPacketId,
+                            nodeId = "relay-drone-beta",
+                            details = "[DEMO SIMULATION] SOS forwarded via airborne relay Drone-Beta"
+                        )
+                    )
+                }
+                SosDeliveryStage.RELAYED_VIA_PEER -> {
+                    dtnPacketDao.updateStatus(sosPacketId, PacketStatus.ACKNOWLEDGED)
+                    messageDao.updateStatus(sosPacketId, MessageStatus.DELIVERED)
+                    _deliveryStage.value = SosDeliveryStage.ACKNOWLEDGED
+                    _isAcknowledged.value = true
+                    researchLogDao.insert(
+                        ResearchLogEntity(
+                            eventType = "DEMO_ACKNOWLEDGED",
+                            packetId = sosPacketId,
+                            nodeId = "cmd-post-alpha",
+                            details = "[DEMO SIMULATION] Incident Command Alpha verified SOS and deployed rescue team"
+                        )
+                    )
+                }
+                else -> { /* IDLE or already ACKNOWLEDGED */ }
+            }
+        }
+    }
+
+    /**
      * Authenticated SOS cancellation:
      * Non-destructively marks the local SOS record as CANCELLED in Room messageDao and dtnPacketDao,
      * logs the event, and broadcasts a signed SOS_CANCEL packet referencing the active SOS packetId.

@@ -58,8 +58,8 @@ class MessagesRepository @Inject constructor(
         return msgs.maxByOrNull { it.timestamp }?.toMessage()
     }
 
-    fun getCurrentDeviceId(): String = identityManager?.getDeviceId() ?: "local-node"
-    fun getCurrentNodeName(): String = identityManager?.getNodeName() ?: "You"
+    suspend fun getCurrentDeviceId(): String = identityManager?.getDeviceId() ?: "local-node"
+    suspend fun getCurrentNodeName(): String = identityManager?.getNodeName() ?: "You"
 
     /**
      * Durability-first chat message sending:

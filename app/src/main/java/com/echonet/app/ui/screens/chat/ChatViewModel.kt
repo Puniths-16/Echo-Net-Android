@@ -1,5 +1,8 @@
 package com.echonet.app.ui.screens.chat
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -25,7 +28,8 @@ class ChatViewModel @Inject constructor(
 ) : ViewModel() {
     private val threadId: String = checkNotNull(savedStateHandle["threadId"])
 
-    val currentDeviceId: String = messagesRepository.getCurrentDeviceId()
+    var currentDeviceId: String by mutableStateOf("local-node")
+        private set
 
     private val _thread = MutableStateFlow<MessageThread?>(null)
     val thread: StateFlow<MessageThread?> = _thread.asStateFlow()
@@ -37,6 +41,7 @@ class ChatViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
+            currentDeviceId = messagesRepository.getCurrentDeviceId()
             _thread.value = messagesRepository.getThread(threadId)
         }
     }

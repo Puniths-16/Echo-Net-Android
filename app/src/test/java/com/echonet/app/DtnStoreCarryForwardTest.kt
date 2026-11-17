@@ -11,7 +11,7 @@ import com.echonet.app.data.local.db.entity.MessageEntity
 import com.echonet.app.data.local.db.entity.ResearchLogEntity
 import com.echonet.app.data.local.db.entity.ThreadEntity
 import com.echonet.app.data.local.db.entity.toEntity
-import com.echonet.app.data.local.identity.DeviceIdentity
+import com.echonet.app.data.model.DeviceIdentity
 import com.echonet.app.data.local.identity.IdentityManager
 import com.echonet.app.data.local.mesh.AckPayload
 import com.echonet.app.data.local.mesh.ChatPayload
@@ -225,7 +225,7 @@ class DtnStoreCarryForwardTest {
         transportManager.sendSuccess = true
 
         val packet = createEntity(
-            packetId = "pkt-intermediate-test",
+            id = "pkt-intermediate-test",
             priority = Priority.NORMAL,
             createdAt = System.currentTimeMillis(),
             dest = peerDeviceId, // Final destination is peerDeviceId
@@ -268,7 +268,13 @@ class DtnStoreCarryForwardTest {
         messagesRepository.sendMessage(peerDeviceId, "Rescue coordinates requested")
 
         // 2. Verify MessageEntity created with QUEUED (then updated to RELAYED/SENT on forward)
-        val messages = messageDao.messages.values.toList()
+        var messages = messageDao.messages.values.toList()
+        var retries = 0
+        while (messages.isEmpty() && retries < 40) {
+            kotlinx.coroutines.delay(50)
+            messages = messageDao.messages.values.toList()
+            retries++
+        }
         assertEquals(1, messages.size)
         val sentMsg = messages[0]
         assertEquals("Rescue coordinates requested", sentMsg.content)
@@ -298,7 +304,7 @@ class DtnStoreCarryForwardTest {
         destTransport.sendSuccess = true
 
         // Simulate wire packet arrival at destination
-        destEngine.onPacketReceived(packet.toEntity().let {
+        destEngine.onPacketReceived(packet!!.let {
             DTNPacket(
                 packetId = it.packetId,
                 sourceNodeId = it.sourceNodeId,
@@ -418,8 +424,12 @@ class DtnStoreCarryForwardTest {
 
     class FakeDTNPacketDao : DTNPacketDao {
         val packets = mutableMapOf<String, DTNPacketEntity>()
+        private val _packetsFlow = kotlinx.coroutines.flow.MutableStateFlow<List<DTNPacketEntity>>(emptyList())
+        private fun notifyChange() {
+            _packetsFlow.value = packets.values.toList()
+        }
 
-        override fun getAllPackets(): Flow<List<DTNPacketEntity>> = flowOf(packets.values.toList())
+        override fun getAllPackets(): Flow<List<DTNPacketEntity>> = _packetsFlow
         override fun getActivePackets(): Flow<List<DTNPacketEntity>> = flowOf(packets.values.toList())
         override fun getQueuedPackets(): Flow<List<DTNPacketEntity>> = flowOf(packets.values.filter { it.status == PacketStatus.QUEUED })
         override suspend fun getQueuedPacketsList(): List<DTNPacketEntity> = packets.values.filter { it.status == PacketStatus.QUEUED }
@@ -427,15 +437,18 @@ class DtnStoreCarryForwardTest {
 
         override suspend fun insert(packet: DTNPacketEntity) {
             packets[packet.packetId] = packet
+            notifyChange()
         }
 
         override suspend fun insertAll(packets: List<DTNPacketEntity>) {
-            packets.forEach { insert(it) }
+            packets.forEach { this.packets[it.packetId] = it }
+            notifyChange()
         }
 
         override suspend fun updateStatus(packetId: String, status: PacketStatus) {
             packets[packetId]?.let {
                 packets[packetId] = it.copy(status = status)
+                notifyChange()
             }
         }
 
@@ -447,6 +460,7 @@ class DtnStoreCarryForwardTest {
             val existed = packets[packetId] != null
             if (existed) {
                 packets[packetId] = packets[packetId]!!.copy(status = PacketStatus.ACKNOWLEDGED)
+                notifyChange()
                 return 1
             }
             return 0
@@ -456,6 +470,7 @@ class DtnStoreCarryForwardTest {
             val existed = packets[packetId] != null
             if (existed) {
                 packets[packetId] = packets[packetId]!!.copy(status = PacketStatus.RELAYED)
+                notifyChange()
                 return 1
             }
             return 0
@@ -468,6 +483,7 @@ class DtnStoreCarryForwardTest {
                 packets[it.packetId] = it.copy(status = PacketStatus.EXPIRED)
                 count++
             }
+            if (count > 0) notifyChange()
             return count
         }
 
@@ -475,9 +491,18 @@ class DtnStoreCarryForwardTest {
             flowOf(packets.values.filter { it.status == PacketStatus.EXPIRED })
 
         override suspend fun incrementRetry(packetId: String) {}
-        override suspend fun deleteDelivered() { packets.values.removeAll { it.status == PacketStatus.DELIVERED } }
-        override suspend fun deleteExpired(now: Long) { packets.values.removeAll { it.expiresAt < now } }
-        override suspend fun deleteAll() { packets.clear() }
+        override suspend fun deleteDelivered() {
+            packets.values.removeAll { it.status == PacketStatus.DELIVERED }
+            notifyChange()
+        }
+        override suspend fun deleteExpired(now: Long) {
+            packets.values.removeAll { it.expiresAt < now }
+            notifyChange()
+        }
+        override suspend fun deleteAll() {
+            packets.clear()
+            notifyChange()
+        }
         override fun getQueueSize(): Flow<Int> = flowOf(packets.values.count { it.status == PacketStatus.QUEUED })
         override suspend fun getById(packetId: String): DTNPacketEntity? = packets[packetId]
         override suspend fun existsByNonce(nonce: String): Boolean = packets.values.any { it.nonce == nonce }
@@ -603,11 +628,11 @@ class DtnStoreCarryForwardTest {
     class FakeResearchLogDao : ResearchLogDao {
         val logs = mutableListOf<ResearchLogEntity>()
         override suspend fun insert(log: ResearchLogEntity) { logs.add(log) }
+        override suspend fun insertAll(logs: List<ResearchLogEntity>) { this.logs.addAll(logs) }
         override fun getAllLogs(): Flow<List<ResearchLogEntity>> = flowOf(logs)
         override fun getLogsByType(eventType: String): Flow<List<ResearchLogEntity>> =
             flowOf(logs.filter { it.eventType == eventType })
-        override suspend fun getLogsCount(): Int = logs.size
-        override suspend fun deleteOlderThan(cutoffTime: Long): Int = 0
+        override suspend fun deleteAll() { logs.clear() }
     }
 
     class FakeForwardingEventDao : ForwardingEventDao {
@@ -617,15 +642,14 @@ class DtnStoreCarryForwardTest {
         override fun getEventsForPacket(packetId: String): Flow<List<ForwardingEventEntity>> =
             flowOf(events.filter { it.packetId == packetId })
         override fun getAllEvents(): Flow<List<ForwardingEventEntity>> = flowOf(events)
-        override suspend fun deleteOlderThan(cutoffTime: Long): Int = 0
+        override suspend fun deleteAll() { events.clear() }
     }
 
     class FakeIdentityManager(private val deviceId: String, private val nodeName: String = "TestNode") : IdentityManager(
         android.content.ContextWrapper(null)
     ) {
-        override fun getDeviceId(): String = deviceId
-        override fun getNodeName(): String = nodeName
-        override fun getIdentitySync(): DeviceIdentity = DeviceIdentity(deviceId, nodeName, ByteArray(0))
+        override suspend fun getDeviceId(): String = deviceId
+        override suspend fun getNodeName(): String = nodeName
         override fun deriveSharedSecret(peerPublicKey: ByteArray): ByteArray? = ByteArray(32) { 0x42 }
     }
 

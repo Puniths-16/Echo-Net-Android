@@ -8,11 +8,15 @@ import com.echonet.app.data.local.ai.AiRuntimeGuard
 import com.echonet.app.data.local.ai.AiRuntimeLogger
 import com.echonet.app.data.local.ai.AiRuntimeManager
 import com.echonet.app.data.local.ai.EmergencyFallbackEngine
+import com.echonet.app.data.local.ai.EmergencyProtocol
 import com.echonet.app.data.local.ai.LlmInferenceService
 import com.echonet.app.data.local.ai.LlmState
 import com.echonet.app.data.local.ai.ModelRepository
 import com.echonet.app.data.local.ai.ResponseSafetyFilter
 import com.echonet.app.data.local.ai.SystemPromptRouter
+import com.echonet.app.data.local.ai.TriageAssessmentInput
+import com.echonet.app.data.local.ai.TriageCategory
+import com.echonet.app.data.local.ai.TriageResult
 import com.echonet.app.data.local.db.dao.AiMessageDao
 import com.echonet.app.data.local.db.entity.AiMessageEntity
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -302,6 +306,59 @@ class AiAidViewModel @Inject constructor(
         aiMessageDao.insertMessage(
             AiMessageEntity(aiMsgId, "assistant", response, System.currentTimeMillis())
         )
+    }
+
+    val protocols: List<EmergencyProtocol> = fallbackEngine.getAllProtocols()
+
+    fun performTriage(input: TriageAssessmentInput): TriageResult {
+        val result = fallbackEngine.evaluateTriage(input)
+        val role = "triage_${result.category.code.lowercase()}"
+        val instructions = buildString {
+            appendLine("## 🚨 START TRIAGE: ${result.category.displayName.uppercase()} (${result.category.code})")
+            appendLine("**Clinical Finding:** ${result.primaryReason}")
+            appendLine()
+            appendLine("### Immediate Interventions:")
+            for ((idx, action) in result.immediateInterventions.withIndex()) {
+                appendLine("${idx + 1}. $action")
+            }
+            appendLine()
+            appendLine("### Follow-Up / Monitoring:")
+            for ((idx, followUp) in result.followUpInstructions.withIndex()) {
+                appendLine("• $followUp")
+            }
+        }.trim()
+
+        _lastRoute.value = "START_TRIAGE: ${result.category.code}"
+        _runtimeStatus.value = RuntimeStatus.FALLBACK_ACTIVE
+
+        viewModelScope.launch {
+            aiMessageDao.insertMessage(
+                AiMessageEntity(UUID.randomUUID().toString(), role, instructions, System.currentTimeMillis())
+            )
+        }
+        return result
+    }
+
+    fun selectProtocol(protocol: EmergencyProtocol) {
+        val icon = fallbackEngine.getCategoryIcon(protocol.category)
+        val body = protocol.shortInstructions
+        val formatted = buildString {
+            appendLine("## $icon ${protocol.title}")
+            appendLine()
+            appendLine(body)
+            appendLine()
+            appendLine("### Detailed Protocol Steps:")
+            appendLine(protocol.detailedInstructions)
+        }.trim()
+
+        _lastRoute.value = "PROTOCOL: ${protocol.id}"
+        _runtimeStatus.value = RuntimeStatus.FALLBACK_ACTIVE
+
+        viewModelScope.launch {
+            aiMessageDao.insertMessage(
+                AiMessageEntity(UUID.randomUUID().toString(), "protocol", formatted, System.currentTimeMillis())
+            )
+        }
     }
 
     fun clearChat() {

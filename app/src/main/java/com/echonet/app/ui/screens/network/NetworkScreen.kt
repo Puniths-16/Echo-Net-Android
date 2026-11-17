@@ -246,9 +246,11 @@ fun NetworkScreen(viewModel: NetworkViewModel = hiltViewModel()) {
                         // Status Chip
                         val statusColor = when (packet.status) {
                             PacketStatus.DELIVERED, PacketStatus.ACKNOWLEDGED -> Accent
-                            PacketStatus.FORWARDING, PacketStatus.RETRYING -> Signal
+                            PacketStatus.FORWARDING, PacketStatus.RETRYING, PacketStatus.RELAYED -> Signal
                             PacketStatus.FAILED, PacketStatus.EXPIRED, PacketStatus.CANCELLED -> Crisis
-                            PacketStatus.QUEUED, PacketStatus.STORED -> Warning
+                            PacketStatus.QUEUED, PacketStatus.STORED, PacketStatus.CREATION -> Warning
+                            PacketStatus.UNKNOWN -> MutedForeground
+                            else -> MutedForeground
                         }
                         Surface(
                             shape = RoundedCornerShape(4.dp),
