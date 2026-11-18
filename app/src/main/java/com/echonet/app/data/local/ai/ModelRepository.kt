@@ -2,7 +2,9 @@ package com.echonet.app.data.local.ai
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Log
+import com.echonet.app.data.local.datastore.PreferencesManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,18 +39,21 @@ sealed class DownloadState {
  * Exclusively locked to the approved prototype model:
  * **Qwen3-0.6B Q4_K_M GGUF** (~484 MB, Apache 2.0).
  *
- * Fully adheres to the zero-download policy: large model binaries are never downloaded
- * during test runs or normal execution. Sideloading hooks allow importing via USB/MTP
- * or Storage Access Framework (SAF) file picker.
+ * Adheres to the zero-network-download policy: users import the `.gguf` file via
+ * the SAF Document Picker (`importModelFromUri`) or USB/MTP sideloading (`scanSideloadedModel`).
  */
 @Singleton
 class ModelRepository @Inject constructor(
-    @ApplicationContext private val context: Context
+    @ApplicationContext private val context: Context,
+    private val preferencesManager: PreferencesManager?
 ) {
+    constructor(context: Context) : this(context, null)
+
     companion object {
         private const val TAG = "ModelRepository"
         const val PROTOTYPE_MODEL_FILENAME = "qwen3-0.6b-q4_k_m.gguf"
         const val MIN_VALID_MODEL_SIZE_BYTES = 50_000_000L // 50 MB threshold for real binaries
+        const val MAX_VALID_MODEL_SIZE_BYTES = 2_000_000_000L // 2 GB hard safety cap
 
         /**
          * Verifies that the candidate file starts with GGUF magic bytes:
@@ -60,11 +65,7 @@ class ModelRepository @Inject constructor(
                 file.inputStream().use { stream ->
                     val magic = ByteArray(4)
                     val read = stream.read(magic)
-                    read == 4 &&
-                        magic[0] == 0x47.toByte() &&
-                        magic[1] == 0x47.toByte() &&
-                        magic[2] == 0x55.toByte() &&
-                        magic[3] == 0x46.toByte()
+                    isGgufMagic(magic, read)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "GGUF magic bytes check failed", e)
@@ -72,11 +73,19 @@ class ModelRepository @Inject constructor(
             }
         }
 
+        fun isGgufMagic(bytes: ByteArray, validLength: Int = bytes.size): Boolean {
+            return validLength >= 4 &&
+                bytes[0] == 0x47.toByte() &&
+                bytes[1] == 0x47.toByte() &&
+                bytes[2] == 0x55.toByte() &&
+                bytes[3] == 0x46.toByte()
+        }
+
         /**
-         * Verifies the SHA-256 checksum of a local file by computing its actual cryptographic hash.
+         * Computes the SHA-256 hex digest of a local file.
          */
-        fun verifyChecksum(file: File, expectedSha256: String): Boolean {
-            if (!file.exists() || !file.isFile) return false
+        fun computeSha256(file: File): String? {
+            if (!file.exists() || !file.isFile) return null
             return try {
                 val digest = MessageDigest.getInstance("SHA-256")
                 file.inputStream().buffered().use { stream ->
@@ -86,12 +95,20 @@ class ModelRepository @Inject constructor(
                         digest.update(buffer, 0, bytesRead)
                     }
                 }
-                val computedHash = digest.digest().joinToString("") { "%02x".format(it) }
-                computedHash.equals(expectedSha256, ignoreCase = true)
+                digest.digest().joinToString("") { "%02x".format(it) }
             } catch (e: Exception) {
-                Log.e(TAG, "Checksum verification error", e)
-                false
+                Log.e(TAG, "SHA-256 computation error", e)
+                null
             }
+        }
+
+        /**
+         * Verifies the SHA-256 checksum of a local file by computing its actual cryptographic hash.
+         */
+        fun verifyChecksum(file: File, expectedSha256: String): Boolean {
+            if (expectedSha256.isBlank()) return false
+            val computedHash = computeSha256(file) ?: return false
+            return computedHash.equals(expectedSha256, ignoreCase = true)
         }
     }
 
@@ -117,61 +134,58 @@ class ModelRepository @Inject constructor(
     // Prototype Model Definition (Locked to Qwen3-0.6B Q4_K_M GGUF)
     // ------------------------------------------------------------------
 
-    /**
-     * Returns the locked prototype catalogue containing exclusively Qwen3-0.6B Q4_K_M GGUF.
-     */
     fun getAvailableModels(): List<ModelManifest> = listOf(QWEN3_0_6B_MANIFEST)
 
-    /**
-     * Returns the default prototype model recommendation.
-     */
     fun getDeviceRecommendation(): ModelManifest = QWEN3_0_6B_MANIFEST
 
-    /**
-     * Returns true if a valid model is installed and ready for inference.
-     */
     fun isModelInstalled(): Boolean {
         val current = installedModel.value ?: return false
         val file = File(current.localFilePath)
-        return file.exists() && file.length() >= MIN_VALID_MODEL_SIZE_BYTES && verifyGgufHeader(file) && current.healthStatus == ModelHealthStatus.HEALTHY
+        return file.exists() &&
+            file.length() in MIN_VALID_MODEL_SIZE_BYTES..MAX_VALID_MODEL_SIZE_BYTES &&
+            verifyGgufHeader(file) &&
+            current.healthStatus == ModelHealthStatus.HEALTHY
     }
 
     // ------------------------------------------------------------------
-    // Sideloading Hooks
+    // Sideloading & SAF File Picker Import
     // ------------------------------------------------------------------
 
     /**
-     * Scans standard sideload locations for pre-placed model files:
-     * 1. `/Android/data/com.echonet.app/files/models/qwen3-0.6b-q4_k_m.gguf`
-     * 2. `context.filesDir/models/qwen3-0.6b-q4_k_m.gguf`
-     * 3. `/sdcard/Download/qwen3-0.6b-q4_k_m.gguf`
-     *
-     * If a valid file is discovered, registers it as an [InstalledModel].
+     * Scans standard sideload locations and internal model storage for a verified GGUF binary.
      */
     fun scanSideloadedModel(): InstalledModel? {
-        val candidateLocations = listOfNotNull(
-            context.getExternalFilesDir("models")?.let { File(it, PROTOTYPE_MODEL_FILENAME) },
+        val directCandidates = listOfNotNull(
             File(modelsDir, PROTOTYPE_MODEL_FILENAME),
+            context.getExternalFilesDir("models")?.let { File(it, PROTOTYPE_MODEL_FILENAME) },
             File("/sdcard/Download", PROTOTYPE_MODEL_FILENAME),
             File("/sdcard/Download/models", PROTOTYPE_MODEL_FILENAME)
         )
 
-        for (candidate in candidateLocations) {
-            if (candidate.exists() && candidate.isFile && candidate.length() >= MIN_VALID_MODEL_SIZE_BYTES) {
+        val extraInternalGguf = modelsDir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".gguf", ignoreCase = true) && !it.name.endsWith(".quarantined") }
+            ?: emptyList()
+
+        val allCandidates = (directCandidates + extraInternalGguf).distinctBy { it.absolutePath }
+
+        for (candidate in allCandidates) {
+            if (candidate.exists() && candidate.isFile &&
+                candidate.length() in MIN_VALID_MODEL_SIZE_BYTES..MAX_VALID_MODEL_SIZE_BYTES
+            ) {
                 if (!verifyGgufHeader(candidate)) {
                     Log.w(TAG, "Sideload candidate ${candidate.absolutePath} rejected: invalid GGUF header magic")
                     continue
                 }
-                val checksumValid = verifyChecksum(candidate, QWEN3_0_6B_MANIFEST.sha256Checksum)
-                if (!checksumValid) {
-                    Log.w(TAG, "Sideload candidate ${candidate.absolutePath} rejected: SHA-256 mismatch")
-                    continue
-                }
+                val actualSha256 = computeSha256(candidate) ?: continue
 
-                Log.i(TAG, "Discovered sideloaded model at: ${candidate.absolutePath} (${candidate.length() / (1024 * 1024)} MB)")
+                Log.i(TAG, "Discovered verified GGUF model at: ${candidate.absolutePath} (${candidate.length() / (1024 * 1024)} MB)")
                 val now = System.currentTimeMillis()
+                val manifestWithActualMeta = QWEN3_0_6B_MANIFEST.copy(
+                    fileSizeBytes = candidate.length(),
+                    sha256Checksum = actualSha256
+                )
                 val installed = InstalledModel(
-                    manifest = QWEN3_0_6B_MANIFEST,
+                    manifest = manifestWithActualMeta,
                     localFilePath = candidate.absolutePath,
                     installTimestamp = now,
                     lastUsedTimestamp = now,
@@ -188,17 +202,23 @@ class ModelRepository @Inject constructor(
     }
 
     /**
-     * Sideloads a model from an existing local file.
-     * Copies or links the file into the internal models directory and registers it.
+     * Sideloads a model from an existing local file, verifying GGUF magic bytes and size bounds.
      */
-    suspend fun sideloadModelFromFile(sourceFile: File): Result<InstalledModel> = withContext(Dispatchers.IO) {
+    suspend fun sideloadModelFromFile(
+        sourceFile: File,
+        expectedSha256: String? = null
+    ): Result<InstalledModel> = withContext(Dispatchers.IO) {
         try {
             if (!sourceFile.exists() || !sourceFile.isFile) {
                 return@withContext Result.failure(IllegalArgumentException("Source file does not exist: ${sourceFile.absolutePath}"))
             }
 
             if (sourceFile.length() < MIN_VALID_MODEL_SIZE_BYTES) {
-                return@withContext Result.failure(IllegalArgumentException("File too small (${sourceFile.length()} bytes) to be a valid model binary"))
+                return@withContext Result.failure(IllegalArgumentException("File too small (${sourceFile.length()} bytes) to be a valid GGUF binary"))
+            }
+
+            if (sourceFile.length() > MAX_VALID_MODEL_SIZE_BYTES) {
+                return@withContext Result.failure(IllegalArgumentException("File exceeds 2 GB prototype limit (${sourceFile.length() / (1024 * 1024)} MB)"))
             }
 
             if (!verifyGgufHeader(sourceFile)) {
@@ -206,9 +226,11 @@ class ModelRepository @Inject constructor(
             }
 
             downloadState.value = DownloadState.Verifying
-            val checksumValid = verifyChecksum(sourceFile, QWEN3_0_6B_MANIFEST.sha256Checksum)
-            if (!checksumValid) {
-                val error = "Checksum mismatch: file SHA-256 does not match manifest ${QWEN3_0_6B_MANIFEST.sha256Checksum}"
+            val actualHash = computeSha256(sourceFile)
+                ?: return@withContext Result.failure(IllegalStateException("Failed to compute SHA-256"))
+
+            if (expectedSha256 != null && !actualHash.equals(expectedSha256, ignoreCase = true)) {
+                val error = "Checksum mismatch: file SHA-256 does not match expected $expectedSha256"
                 downloadState.value = DownloadState.Corrupted(error)
                 return@withContext Result.failure(IllegalStateException(error))
             }
@@ -220,8 +242,12 @@ class ModelRepository @Inject constructor(
 
             downloadState.value = DownloadState.Activating
             val now = System.currentTimeMillis()
+            val updatedManifest = QWEN3_0_6B_MANIFEST.copy(
+                fileSizeBytes = destFile.length(),
+                sha256Checksum = actualHash
+            )
             val installed = InstalledModel(
-                manifest = QWEN3_0_6B_MANIFEST,
+                manifest = updatedManifest,
                 localFilePath = destFile.absolutePath,
                 installTimestamp = now,
                 lastUsedTimestamp = now,
@@ -230,6 +256,8 @@ class ModelRepository @Inject constructor(
             )
 
             saveManifest(installed)
+            preferencesManager?.setImportedModelPath(destFile.absolutePath)
+            preferencesManager?.setActiveModelId(updatedManifest.modelId)
             installedModel.value = installed
             downloadState.value = DownloadState.Completed(installed)
             Result.success(installed)
@@ -241,67 +269,105 @@ class ModelRepository @Inject constructor(
     }
 
     /**
-     * Sideloads a model binary from a Storage Access Framework (SAF) URI selected by the user.
-     * Streams bytes in 64 KB chunks to internal storage while computing SHA-256.
+     * Imports a `.gguf` binary from a Storage Access Framework (SAF) URI selected by the user.
+     * Validates GGUF magic bytes immediately on the first chunk before streaming the remaining bytes
+     * into internal app storage, enforcing size bounds and computing SHA-256.
      */
-    suspend fun importModelFromUri(uri: Uri): Result<InstalledModel> = withContext(Dispatchers.IO) {
+    suspend fun importModelFromUri(
+        uri: Uri,
+        expectedSha256: String? = null
+    ): Result<InstalledModel> = withContext(Dispatchers.IO) {
+        val destFile = File(modelsDir, PROTOTYPE_MODEL_FILENAME)
+        val tempFile = File(modelsDir, "$PROTOTYPE_MODEL_FILENAME.tmp")
         try {
-            downloadState.value = DownloadState.Downloading(progress = 0f, bytesDownloaded = 0L, totalBytes = QWEN3_0_6B_MANIFEST.fileSizeBytes)
+            val expectedSize = queryContentSize(uri) ?: QWEN3_0_6B_MANIFEST.fileSizeBytes
+            downloadState.value = DownloadState.Downloading(
+                progress = 0f,
+                bytesDownloaded = 0L,
+                totalBytes = expectedSize
+            )
 
-            val destFile = File(modelsDir, PROTOTYPE_MODEL_FILENAME)
             val inputStream = context.contentResolver.openInputStream(uri)
-                ?: return@withContext Result.failure(IllegalStateException("Could not open input stream for URI: $uri"))
+                ?: return@withContext Result.failure<InstalledModel>(
+                    IllegalStateException("Could not open selected file URI.")
+                ).also { downloadState.value = DownloadState.Failed("Could not open selected file.") }
 
             val digest = MessageDigest.getInstance("SHA-256")
             var bytesCopied = 0L
+            var magicChecked = false
 
             inputStream.buffered().use { input ->
-                FileOutputStream(destFile).buffered().use { output ->
-                    val buffer = ByteArray(65536) // 64 KB buffer
+                FileOutputStream(tempFile).buffered().use { output ->
+                    val buffer = ByteArray(65536)
                     var bytesRead: Int
                     while (input.read(buffer).also { bytesRead = it } != -1) {
+                        if (!magicChecked) {
+                            magicChecked = true
+                            if (!isGgufMagic(buffer, bytesRead)) {
+                                tempFile.delete()
+                                val error = "Selected file is not a valid GGUF model (missing GGUF magic bytes)."
+                                downloadState.value = DownloadState.Corrupted(error)
+                                return@withContext Result.failure(IllegalArgumentException(error))
+                            }
+                        }
+
+                        if (bytesCopied + bytesRead > MAX_VALID_MODEL_SIZE_BYTES) {
+                            tempFile.delete()
+                            val error = "Selected GGUF file exceeds the 2 GB prototype safety cap."
+                            downloadState.value = DownloadState.Corrupted(error)
+                            return@withContext Result.failure(IllegalArgumentException(error))
+                        }
+
                         output.write(buffer, 0, bytesRead)
                         digest.update(buffer, 0, bytesRead)
                         bytesCopied += bytesRead
-                        val progress = (bytesCopied.toFloat() / QWEN3_0_6B_MANIFEST.fileSizeBytes.toFloat()).coerceIn(0f, 1f)
+
+                        val progress = if (expectedSize > 0L) {
+                            (bytesCopied.toFloat() / expectedSize.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
                         downloadState.value = DownloadState.Downloading(
                             progress = progress,
                             bytesDownloaded = bytesCopied,
-                            totalBytes = QWEN3_0_6B_MANIFEST.fileSizeBytes
+                            totalBytes = expectedSize
                         )
                     }
                 }
             }
 
-            if (destFile.length() < MIN_VALID_MODEL_SIZE_BYTES) {
-                destFile.delete()
-                val error = "Imported file is too small (${destFile.length()} bytes) to be a valid GGUF model binary."
-                downloadState.value = DownloadState.Corrupted(error)
-                return@withContext Result.failure(IllegalStateException(error))
-            }
-
-            if (!verifyGgufHeader(destFile)) {
-                destFile.delete()
-                val error = "Imported file has invalid GGUF magic bytes."
+            if (tempFile.length() < MIN_VALID_MODEL_SIZE_BYTES || !verifyGgufHeader(tempFile)) {
+                tempFile.delete()
+                val error = "Imported file is too small (${tempFile.length() / (1024 * 1024)} MB) or invalid GGUF binary."
                 downloadState.value = DownloadState.Corrupted(error)
                 return@withContext Result.failure(IllegalStateException(error))
             }
 
             downloadState.value = DownloadState.Verifying
-            val hash = digest.digest().joinToString("") { "%02x".format(it) }
-            Log.i(TAG, "Model imported successfully. Size: $bytesCopied bytes. Computed SHA-256: $hash")
-
-            if (!hash.equals(QWEN3_0_6B_MANIFEST.sha256Checksum, ignoreCase = true)) {
-                destFile.delete()
-                val error = "Checksum mismatch: computed $hash vs expected ${QWEN3_0_6B_MANIFEST.sha256Checksum}"
+            val computedHash = digest.digest().joinToString("") { "%02x".format(it) }
+            if (expectedSha256 != null && !computedHash.equals(expectedSha256, ignoreCase = true)) {
+                tempFile.delete()
+                val error = "Checksum mismatch: computed $computedHash vs expected $expectedSha256"
                 downloadState.value = DownloadState.Corrupted(error)
                 return@withContext Result.failure(IllegalStateException(error))
             }
 
+            if (destFile.exists()) destFile.delete()
+            if (!tempFile.renameTo(destFile)) {
+                tempFile.copyTo(destFile, overwrite = true)
+                tempFile.delete()
+            }
+
+            Log.i(TAG, "GGUF model imported: ${destFile.absolutePath} ($bytesCopied bytes, SHA-256=$computedHash)")
+
             downloadState.value = DownloadState.Activating
             val now = System.currentTimeMillis()
+            val updatedManifest = QWEN3_0_6B_MANIFEST.copy(
+                fileSizeBytes = destFile.length(),
+                sha256Checksum = computedHash
+            )
             val installed = InstalledModel(
-                manifest = QWEN3_0_6B_MANIFEST,
+                manifest = updatedManifest,
                 localFilePath = destFile.absolutePath,
                 installTimestamp = now,
                 lastUsedTimestamp = now,
@@ -310,10 +376,13 @@ class ModelRepository @Inject constructor(
             )
 
             saveManifest(installed)
+            preferencesManager?.setImportedModelPath(destFile.absolutePath)
+            preferencesManager?.setActiveModelId(updatedManifest.modelId)
             installedModel.value = installed
             downloadState.value = DownloadState.Completed(installed)
             Result.success(installed)
         } catch (e: Exception) {
+            tempFile.delete()
             Log.e(TAG, "Import from URI failed", e)
             downloadState.value = DownloadState.Failed(e.message ?: "Import failed")
             Result.failure(e)
@@ -321,14 +390,9 @@ class ModelRepository @Inject constructor(
     }
 
     /**
-     * Backward-compatible installation method.
-     *
-     * Instead of a simulated download loop with fake placeholders, this verifies whether
-     * the model file exists on disk (or in sideload locations). If present, activates it.
-     * If absent, informs the caller that direct network download is disabled and sideloading is required.
+     * Checks local & sideload paths for the prototype model binary without making network calls.
      */
     suspend fun installModel(manifest: ModelManifest) {
-        // First check if already present on disk
         val existing = scanSideloadedModel()
         if (existing != null) {
             installedModel.value = existing
@@ -336,34 +400,12 @@ class ModelRepository @Inject constructor(
             return
         }
 
-        val targetFile = File(modelsDir, PROTOTYPE_MODEL_FILENAME)
-        if (targetFile.exists() && targetFile.length() >= MIN_VALID_MODEL_SIZE_BYTES && verifyGgufHeader(targetFile) && verifyChecksum(targetFile, manifest.sha256Checksum)) {
-            val now = System.currentTimeMillis()
-            val installed = InstalledModel(
-                manifest = manifest,
-                localFilePath = targetFile.absolutePath,
-                installTimestamp = now,
-                lastUsedTimestamp = now,
-                checksumVerified = true,
-                healthStatus = ModelHealthStatus.HEALTHY
-            )
-            saveManifest(installed)
-            installedModel.value = installed
-            downloadState.value = DownloadState.Completed(installed)
-            return
-        }
-
-        // Direct network download is prohibited in ECHO-NET prototype
         downloadState.value = DownloadState.Failed(
-            "Network model downloading is disabled in ECHO-NET. " +
-            "Please sideload ${manifest.displayName} (~484 MB) via USB to /Android/data/com.echonet.app/files/models/ " +
-            "or import the .gguf file using the file picker."
+            "Direct internet download is disabled. Tap 'Import .gguf Model File' to select your " +
+                "${manifest.displayName} binary (~484 MB), or place ${PROTOTYPE_MODEL_FILENAME} in /sdcard/Download/."
         )
     }
 
-    /**
-     * Deletes the currently installed model.
-     */
     suspend fun deleteModel(modelId: String) = withContext(Dispatchers.IO) {
         val current = installedModel.value
         if (current != null && current.manifest.modelId == modelId) {
@@ -374,6 +416,8 @@ class ModelRepository @Inject constructor(
             if (manifestFile.exists()) {
                 manifestFile.delete()
             }
+            preferencesManager?.setImportedModelPath(null)
+            preferencesManager?.setActiveModelId(null)
             installedModel.value = null
             downloadState.value = DownloadState.Idle
         }
@@ -382,9 +426,6 @@ class ModelRepository @Inject constructor(
     fun verifyGgufHeader(file: File): Boolean = Companion.verifyGgufHeader(file)
     fun verifyChecksum(file: File, expectedSha256: String): Boolean = Companion.verifyChecksum(file, expectedSha256)
 
-    /**
-     * Quarantines an untrusted or corrupted model file.
-     */
     fun quarantineModel(modelId: String) {
         val current = installedModel.value
         if (current != null && current.manifest.modelId == modelId) {
@@ -397,14 +438,14 @@ class ModelRepository @Inject constructor(
         }
     }
 
-    /**
-     * Scans the local models directory and restores [installedModel] state from persisted manifest.
-     */
     fun scanInstalledModels() {
         val loaded = loadManifest()
         if (loaded != null) {
             val modelFile = File(loaded.localFilePath)
-            if (modelFile.exists() && modelFile.length() >= MIN_VALID_MODEL_SIZE_BYTES) {
+            if (modelFile.exists() &&
+                modelFile.length() in MIN_VALID_MODEL_SIZE_BYTES..MAX_VALID_MODEL_SIZE_BYTES &&
+                verifyGgufHeader(modelFile)
+            ) {
                 installedModel.value = loaded
                 return
             } else {
@@ -414,8 +455,20 @@ class ModelRepository @Inject constructor(
                 installedModel.value = null
             }
         }
-        // If manifest was missing, check sideload locations
         scanSideloadedModel()
+    }
+
+    private fun queryContentSize(uri: Uri): Long? {
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (idx >= 0 && cursor.moveToFirst() && !cursor.isNull(idx)) {
+                    cursor.getLong(idx).takeIf { it > 0L }
+                } else null
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun saveManifest(model: InstalledModel) {

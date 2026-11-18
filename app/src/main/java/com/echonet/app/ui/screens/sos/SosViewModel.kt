@@ -10,11 +10,13 @@ import com.echonet.app.data.local.db.entity.MessageEntity
 import com.echonet.app.data.local.db.entity.ResearchLogEntity
 import com.echonet.app.data.local.identity.IdentityManager
 import com.echonet.app.data.local.mesh.PacketForwardingEngine
+import com.echonet.app.data.local.mesh.RescueMeshEvent
 import com.echonet.app.data.local.mesh.SosCancelPayload
 import com.echonet.app.data.local.mesh.SosPayload
 import com.echonet.app.data.local.sensors.BatteryMonitor
 import com.echonet.app.data.local.sensors.LocationManager
 import com.echonet.app.data.model.*
+import com.echonet.app.data.repository.MessagesRepository
 import com.echonet.app.data.repository.NetworkRepository
 import com.google.gson.Gson
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -47,7 +49,8 @@ class SosViewModel @Inject constructor(
     private val locationManager: LocationManager,
     private val batteryMonitor: BatteryMonitor,
     private val researchLogDao: ResearchLogDao,
-    private val packetForwardingEngine: PacketForwardingEngine
+    private val packetForwardingEngine: PacketForwardingEngine,
+    private val messagesRepository: MessagesRepository? = null
 ) : ViewModel() {
 
     private val gson = Gson()
@@ -69,13 +72,15 @@ class SosViewModel @Inject constructor(
     private val _isAcknowledged = MutableStateFlow(false)
     val isAcknowledged = _isAcknowledged.asStateFlow()
 
+    private val _verifiedResponderName = MutableStateFlow<String?>(null)
+    val verifiedResponderName = _verifiedResponderName.asStateFlow()
+
     private val _locationConsentEnabled = MutableStateFlow(true)
     val locationConsentEnabled = _locationConsentEnabled.asStateFlow()
 
     private val _locationSnapshot = MutableStateFlow<LocationSnapshot?>(null)
     val locationSnapshot = _locationSnapshot.asStateFlow()
 
-    // Authentic GPS Telemetry State
     val authenticGpsStatus: StateFlow<String> = combine(
         _locationConsentEnabled,
         _locationSnapshot
@@ -88,7 +93,6 @@ class SosViewModel @Inject constructor(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "GPS SEARCHING...")
 
-    // Authentic Connection State
     val authenticConnectionState: StateFlow<String> = networkState.map { state ->
         when {
             state.nodes.isEmpty() -> "AWAITING CONTACT"
@@ -98,7 +102,6 @@ class SosViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "AWAITING CONTACT")
 
     init {
-        // Observe packet status transitions in Room to track intermediate relay and destination ACK
         viewModelScope.launch {
             dtnPacketDao.getAllPackets().collect { packets ->
                 val currentSosId = _activeSosPacketId.value ?: return@collect
@@ -126,6 +129,18 @@ class SosViewModel @Inject constructor(
                 }
             }
         }
+
+        viewModelScope.launch {
+            packetForwardingEngine.rescueEvents.collect { event ->
+                if (event is RescueMeshEvent.VerifiedRescueAck &&
+                    event.sosPacketId == _activeSosPacketId.value
+                ) {
+                    _verifiedResponderName.value = event.responderName
+                    _deliveryStage.value = SosDeliveryStage.ACKNOWLEDGED
+                    _isAcknowledged.value = true
+                }
+            }
+        }
     }
 
     fun toggleLocationConsent() {
@@ -136,11 +151,24 @@ class SosViewModel @Inject constructor(
         _locationConsentEnabled.value = enabled
     }
 
+    fun openRescueDispatchThread(onReady: (String) -> Unit) {
+        val repo = messagesRepository
+        if (repo == null) {
+            onReady(PacketForwardingEngine.THREAD_RESCUE_DISPATCH)
+            return
+        }
+        viewModelScope.launch {
+            val threadId = repo.openRescueDispatchThread()
+            onReady(threadId)
+        }
+    }
+
     fun broadcastSos(categoryName: String) {
         viewModelScope.launch {
             _isBroadcasting.value = true
             _packetsSent.update { it + 1 }
             _isAcknowledged.value = false
+            _verifiedResponderName.value = null
             _deliveryStage.value = SosDeliveryStage.STORED_LOCALLY
 
             val sosPacketId = UUID.randomUUID().toString()
@@ -150,7 +178,6 @@ class SosViewModel @Inject constructor(
             val nodeName = identityManager.getNodeName()
             val now = System.currentTimeMillis()
 
-            // 1. Fetch location snapshot respecting user consent
             val loc = if (_locationConsentEnabled.value) {
                 try {
                     locationManager.getLastKnownLocation()
@@ -175,7 +202,6 @@ class SosViewModel @Inject constructor(
             }
             _locationSnapshot.value = snapshot
 
-            // 2. Construct structured SOS wire payload
             val sosPayload = SosPayload(
                 category = categoryName,
                 timestamp = now,
@@ -192,7 +218,6 @@ class SosViewModel @Inject constructor(
             )
             val payloadJson = gson.toJson(sosPayload)
 
-            // 3. IMMEDIATE ROOM PERSISTENCE: Store both DTNPacketEntity and MessageEntity before any network attempt
             val dtnEntity = DTNPacketEntity(
                 packetId = sosPacketId,
                 sourceNodeId = localId,
@@ -237,7 +262,6 @@ class SosViewModel @Inject constructor(
                 )
             )
 
-            // 4. Trigger packet transmission across mesh
             val forwarded = packetForwardingEngine.forwardPacketToBestRelay(dtnEntity)
             if (forwarded) {
                 _deliveryStage.value = SosDeliveryStage.RELAYED_VIA_PEER
@@ -245,53 +269,6 @@ class SosViewModel @Inject constructor(
         }
     }
 
-    /**
-     * Demonstration Lifecycle Stepper:
-     * Advances the demonstration SOS through its 3-stage delivery lifecycle:
-     * STORED_LOCALLY -> RELAYED_VIA_PEER -> ACKNOWLEDGED
-     * Updates Room persistence (DTNPacketDao & MessageDao) and logs research events.
-     */
-    fun advanceDemoLifecycle() {
-        val sosPacketId = _activeSosPacketId.value ?: return
-        viewModelScope.launch {
-            when (_deliveryStage.value) {
-                SosDeliveryStage.STORED_LOCALLY -> {
-                    dtnPacketDao.updateStatus(sosPacketId, PacketStatus.RELAYED)
-                    messageDao.updateStatus(sosPacketId, MessageStatus.RELAYED)
-                    _deliveryStage.value = SosDeliveryStage.RELAYED_VIA_PEER
-                    researchLogDao.insert(
-                        ResearchLogEntity(
-                            eventType = "DEMO_RELAYED_VIA_PEER",
-                            packetId = sosPacketId,
-                            nodeId = "relay-drone-beta",
-                            details = "[DEMO SIMULATION] SOS forwarded via airborne relay Drone-Beta"
-                        )
-                    )
-                }
-                SosDeliveryStage.RELAYED_VIA_PEER -> {
-                    dtnPacketDao.updateStatus(sosPacketId, PacketStatus.ACKNOWLEDGED)
-                    messageDao.updateStatus(sosPacketId, MessageStatus.DELIVERED)
-                    _deliveryStage.value = SosDeliveryStage.ACKNOWLEDGED
-                    _isAcknowledged.value = true
-                    researchLogDao.insert(
-                        ResearchLogEntity(
-                            eventType = "DEMO_ACKNOWLEDGED",
-                            packetId = sosPacketId,
-                            nodeId = "cmd-post-alpha",
-                            details = "[DEMO SIMULATION] Incident Command Alpha verified SOS and deployed rescue team"
-                        )
-                    )
-                }
-                else -> { /* IDLE or already ACKNOWLEDGED */ }
-            }
-        }
-    }
-
-    /**
-     * Authenticated SOS cancellation:
-     * Non-destructively marks the local SOS record as CANCELLED in Room messageDao and dtnPacketDao,
-     * logs the event, and broadcasts a signed SOS_CANCEL packet referencing the active SOS packetId.
-     */
     fun cancelSos() {
         viewModelScope.launch {
             val sosPacketId = _activeSosPacketId.value
@@ -299,7 +276,6 @@ class SosViewModel @Inject constructor(
             val now = System.currentTimeMillis()
 
             if (sosPacketId != null) {
-                // Non-destructive update: preserve audit trail
                 dtnPacketDao.updateStatus(sosPacketId, PacketStatus.CANCELLED)
                 messageDao.updateStatus(sosPacketId, MessageStatus.CANCELLED)
 
@@ -312,7 +288,6 @@ class SosViewModel @Inject constructor(
                     )
                 )
 
-                // Construct authenticated cancellation packet
                 val cancelPayload = SosCancelPayload(
                     targetSosPacketId = sosPacketId,
                     originatorDeviceId = localId,
@@ -341,6 +316,7 @@ class SosViewModel @Inject constructor(
 
             _isBroadcasting.value = false
             _deliveryStage.value = SosDeliveryStage.IDLE
+            _verifiedResponderName.value = null
         }
     }
 

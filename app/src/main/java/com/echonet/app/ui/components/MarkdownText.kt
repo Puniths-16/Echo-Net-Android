@@ -3,6 +3,7 @@ package com.echonet.app.ui.components
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
@@ -28,8 +29,12 @@ fun MarkdownText(
     color: Color,
     modifier: Modifier = Modifier
 ) {
+    val parsedText = remember(text) {
+        runCatching { parseStreamingMarkdown(text) }
+            .getOrElse { AnnotatedString(text) }
+    }
     Text(
-        text = parseStreamingMarkdown(text),
+        text = parsedText,
         color = color,
         style = MaterialTheme.typography.bodyMedium,
         modifier = modifier

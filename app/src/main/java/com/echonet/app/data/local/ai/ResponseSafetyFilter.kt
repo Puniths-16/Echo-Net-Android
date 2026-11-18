@@ -49,13 +49,13 @@ class ResponseSafetyFilter @Inject constructor() {
             RegexOption.IGNORE_CASE
         )
         private val EXPLICIT_ETA_REGEX = Regex(
-            """\b(?:ETA|Estimated\s+arrival\s+time|arrival\s+time)[:\s]+\d+\s*(?:mins?|minutes?|hours?)\b""",
+            """\b(?:ETA|Estimated\s+arrival\s+time|arrival\s+time)[\s:]+\d+\s*(?:mins?|minutes?|hours?)\b""",
             RegexOption.IGNORE_CASE
         )
 
         /** Regex patterns for fabricated geographic GPS coordinates (e.g. 37.7749, -122.4194). */
         private val FAKE_COORDINATE_REGEX = Regex(
-            """\b(?:lat(?:itude)?\s*[:=]?\s*)?-?\d{1,3}\.\d{4,}\s*,\s*(?:lon(?:gitude)?\s*[:=]?\s*)?-?\d{1,3}\.\d{4,}\b|\b(?:lat(?:itude)?|lon(?:gitude)?|coords?|coordinates?)\s*[:=]?\s*-?\d{1,3}\.\d{4,}\b""",
+            """\b(?:lat(?:itude)?\s*[=:]?\s*)?-?\d{1,3}\.\d{4,}\s*,\s*(?:lon(?:gitude)?\s*[=:]?\s*)?-?\d{1,3}\.\d{4,}\b|\b(?:lat(?:itude)?|lon(?:gitude)?|coords?|coordinates?)\s*[=:]?\s*-?\d{1,3}\.\d{4,}\b""",
             RegexOption.IGNORE_CASE
         )
 

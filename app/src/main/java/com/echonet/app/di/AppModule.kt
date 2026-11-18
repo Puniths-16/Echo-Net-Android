@@ -39,6 +39,7 @@ object AppModule {
         AppDatabase.DATABASE_NAME
     )
         .addMigrations(AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
+        .fallbackToDestructiveMigrationFrom(1)
         .build()
 
     @Provides

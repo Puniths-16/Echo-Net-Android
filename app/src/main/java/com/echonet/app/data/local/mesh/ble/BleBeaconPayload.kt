@@ -5,14 +5,15 @@ import java.util.UUID
 
 /**
  * Capability bitmask representation for ECHO-NET BLE beacons.
- * Total size: 1 byte (bits 0..4 used, bits 5..7 reserved).
+ * Total size: 1 byte (bits 0..5 used, bits 6..7 reserved).
  */
 data class BleCapabilities(
     val wifiDirect: Boolean = false,
     val relay: Boolean = false,
     val batterySaver: Boolean = false,
     val crisisMode: Boolean = false,
-    val gateway: Boolean = false
+    val gateway: Boolean = false,
+    val rescueTeam: Boolean = false
 ) {
     fun toBitmask(): Byte {
         var mask = 0
@@ -21,7 +22,8 @@ data class BleCapabilities(
         if (batterySaver) mask = mask or CAP_BATTERY_SAVER
         if (crisisMode) mask = mask or CAP_CRISIS_MODE
         if (gateway) mask = mask or CAP_GATEWAY
-        return (mask and 0x1F).toByte()
+        if (rescueTeam) mask = mask or CAP_RESCUE_TEAM
+        return (mask and 0x3F).toByte()
     }
 
     companion object {
@@ -30,6 +32,7 @@ data class BleCapabilities(
         const val CAP_BATTERY_SAVER = 0x04
         const val CAP_CRISIS_MODE = 0x08
         const val CAP_GATEWAY = 0x10
+        const val CAP_RESCUE_TEAM = 0x20
 
         fun fromBitmask(mask: Byte): BleCapabilities {
             val m = mask.toInt()
@@ -38,7 +41,8 @@ data class BleCapabilities(
                 relay = (m and CAP_RELAY) != 0,
                 batterySaver = (m and CAP_BATTERY_SAVER) != 0,
                 crisisMode = (m and CAP_CRISIS_MODE) != 0,
-                gateway = (m and CAP_GATEWAY) != 0
+                gateway = (m and CAP_GATEWAY) != 0,
+                rescueTeam = (m and CAP_RESCUE_TEAM) != 0
             )
         }
     }

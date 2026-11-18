@@ -4,5 +4,6 @@
     <string name="tab_messages">Messages</string>
     <string name="tab_sos">SOS</string>
     <string name="tab_network">Network</string>
+    <string name="tab_rescue">Rescue</string>
     <string name="tab_ai">AI Aid</string>
 </resources>

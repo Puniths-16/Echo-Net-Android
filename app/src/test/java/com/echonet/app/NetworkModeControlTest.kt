@@ -1,5 +1,6 @@
 package com.echonet.app
 
+import com.echonet.app.data.local.ai.AiMode
 import com.echonet.app.data.local.datastore.PreferencesManager
 import com.echonet.app.data.local.db.dao.DTNPacketDao
 import com.echonet.app.data.local.db.dao.MeshNodeDao
@@ -24,8 +25,6 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.*
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -44,6 +43,7 @@ class NetworkModeControlTest {
     private val researchLogDao: ResearchLogDao = mockk(relaxed = true)
 
     private val networkModeFlow = MutableStateFlow(NetworkMode.PEACETIME)
+    private val aiModeFlow = MutableStateFlow(AiMode.NORMAL)
     private val connectivityFlow = MutableSharedFlow<Boolean>(replay = 1)
     private val testDispatcher = StandardTestDispatcher()
 
@@ -54,9 +54,13 @@ class NetworkModeControlTest {
         Dispatchers.setMain(testDispatcher)
 
         every { preferencesManager.networkMode } returns networkModeFlow
+        every { preferencesManager.aiMode } returns aiModeFlow
         every { preferencesManager.isGateway } returns MutableStateFlow(false)
         coEvery { preferencesManager.setNetworkMode(any()) } answers {
             networkModeFlow.value = firstArg()
+        }
+        coEvery { preferencesManager.setAiMode(any()) } answers {
+            aiModeFlow.value = firstArg()
         }
 
         every { meshNodeDao.getAllNodes() } returns flowOf(emptyList())
@@ -95,6 +99,14 @@ class NetworkModeControlTest {
         assertEquals(expected, repository.state.value.mode)
     }
 
+    private suspend fun waitForAiMode(expected: AiMode, timeoutMs: Long = 2000L) {
+        val start = System.currentTimeMillis()
+        while (aiModeFlow.value != expected && System.currentTimeMillis() - start < timeoutMs) {
+            kotlinx.coroutines.delay(20)
+        }
+        assertEquals(expected, aiModeFlow.value)
+    }
+
     private suspend fun waitForInternetAvailable(expected: Boolean, timeoutMs: Long = 2000L) {
         val start = System.currentTimeMillis()
         while (repository.state.value.internetAvailable != expected && System.currentTimeMillis() - start < timeoutMs) {
@@ -107,6 +119,7 @@ class NetworkModeControlTest {
     fun testInternetLossDoesNotTriggerAutoModeSwitch() = runTest {
         // Initial state is PEACETIME
         waitForMode(NetworkMode.PEACETIME)
+        assertEquals(AiMode.NORMAL, aiModeFlow.value)
 
         // Internet is lost
         connectivityFlow.emit(false)
@@ -118,6 +131,7 @@ class NetworkModeControlTest {
             NetworkMode.PEACETIME,
             repository.state.value.mode
         )
+        assertEquals(AiMode.NORMAL, aiModeFlow.value)
     }
 
     @Test
@@ -125,6 +139,7 @@ class NetworkModeControlTest {
         // Explicitly set to CRISIS mode
         repository.switchMode(NetworkMode.CRISIS)
         waitForMode(NetworkMode.CRISIS)
+        waitForAiMode(AiMode.DISASTER)
 
         // Internet is restored
         connectivityFlow.emit(true)
@@ -136,16 +151,20 @@ class NetworkModeControlTest {
             NetworkMode.CRISIS,
             repository.state.value.mode
         )
+        assertEquals(AiMode.DISASTER, aiModeFlow.value)
     }
 
     @Test
-    fun testUserExplicitSwitchModeControlsMode() = runTest {
+    fun testUserExplicitSwitchModeControlsModeAndSyncsAiMode() = runTest {
         waitForMode(NetworkMode.PEACETIME)
+        assertEquals(AiMode.NORMAL, aiModeFlow.value)
 
         repository.switchMode(NetworkMode.CRISIS)
         waitForMode(NetworkMode.CRISIS)
+        waitForAiMode(AiMode.DISASTER)
 
         repository.switchMode(NetworkMode.PEACETIME)
         waitForMode(NetworkMode.PEACETIME)
+        waitForAiMode(AiMode.NORMAL)
     }
 }

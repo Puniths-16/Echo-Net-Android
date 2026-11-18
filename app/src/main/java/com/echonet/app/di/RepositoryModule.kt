@@ -3,6 +3,11 @@ package com.echonet.app.di
 import com.echonet.app.data.local.datastore.PreferencesManager
 import com.echonet.app.data.local.db.dao.*
 import com.echonet.app.data.local.identity.IdentityManager
+import com.echonet.app.data.local.identity.ResponderAuthManager
+import com.echonet.app.data.local.mesh.PacketForwardingEngine
+import com.echonet.app.data.local.mesh.ble.BleAdvertiserManager
+import com.echonet.app.data.local.mesh.ble.BleDiscoveryManager
+import com.echonet.app.data.local.mesh.ble.BlePeerAgingEngine
 import com.echonet.app.data.repository.MessagesRepository
 import com.echonet.app.data.repository.NetworkRepository
 import dagger.Module
@@ -25,20 +30,28 @@ object RepositoryModule {
         connectivityMonitor: com.echonet.app.data.local.sensors.ConnectivityMonitor,
         wifiDirectDiscoveryManager: com.echonet.app.data.local.mesh.WifiDirectDiscoveryManager,
         wifiDirectTransportManager: com.echonet.app.data.local.mesh.WifiDirectTransportManager,
-        identityManager: com.echonet.app.data.local.identity.IdentityManager,
-        packetForwardingEngine: com.echonet.app.data.local.mesh.PacketForwardingEngine,
-        researchLogDao: com.echonet.app.data.local.db.dao.ResearchLogDao
+        identityManager: IdentityManager,
+        packetForwardingEngine: PacketForwardingEngine,
+        researchLogDao: ResearchLogDao,
+        bleDiscoveryManager: BleDiscoveryManager,
+        bleAdvertiserManager: BleAdvertiserManager,
+        blePeerAgingEngine: BlePeerAgingEngine,
+        responderAuthManager: ResponderAuthManager
     ): NetworkRepository = NetworkRepository(
-        preferencesManager, 
-        meshNodeDao, 
-        dtnPacketDao,
-        batteryMonitor,
-        connectivityMonitor,
-        wifiDirectDiscoveryManager,
-        wifiDirectTransportManager,
-        identityManager,
-        packetForwardingEngine,
-        researchLogDao
+        preferencesManager = preferencesManager,
+        meshNodeDao = meshNodeDao,
+        dtnPacketDao = dtnPacketDao,
+        batteryMonitor = batteryMonitor,
+        connectivityMonitor = connectivityMonitor,
+        wifiDirectDiscoveryManager = wifiDirectDiscoveryManager,
+        wifiDirectTransportManager = wifiDirectTransportManager,
+        identityManager = identityManager,
+        packetForwardingEngine = packetForwardingEngine,
+        researchLogDao = researchLogDao,
+        bleDiscoveryManager = bleDiscoveryManager,
+        bleAdvertiserManager = bleAdvertiserManager,
+        blePeerAgingEngine = blePeerAgingEngine,
+        responderAuthManager = responderAuthManager
     )
 
     @Provides
@@ -46,6 +59,16 @@ object RepositoryModule {
     fun provideMessagesRepository(
         messageDao: MessageDao,
         threadDao: ThreadDao,
-        identityManager: IdentityManager
-    ): MessagesRepository = MessagesRepository(messageDao, threadDao, identityManager)
+        identityManager: IdentityManager,
+        dtnPacketDao: DTNPacketDao,
+        packetForwardingEngine: PacketForwardingEngine,
+        responderAuthManager: ResponderAuthManager
+    ): MessagesRepository = MessagesRepository(
+        messageDao = messageDao,
+        threadDao = threadDao,
+        identityManager = identityManager,
+        dtnPacketDao = dtnPacketDao,
+        packetForwardingEngine = packetForwardingEngine,
+        responderAuthManager = responderAuthManager
+    )
 }

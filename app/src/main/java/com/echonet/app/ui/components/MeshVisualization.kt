@@ -7,7 +7,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -94,11 +94,14 @@ fun MeshVisualization(
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
         ) {
+            val boxWidth = maxWidth
+            val boxHeight = maxHeight
+
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val selfPos = Offset(
                     0.5f * size.width,
@@ -117,7 +120,7 @@ fun MeshVisualization(
                         color = MeshLine,
                         start = selfPos,
                         end = pos,
-                        strokeWidth = 1.5f,
+                        strokeWidth = 2f,
                         pathEffect = dashPathEffect
                     )
                 }
@@ -129,12 +132,11 @@ fun MeshVisualization(
                     val nodeColor = getNodeColor(np)
                     val baseRadius = if (i == 0) 24.dp.toPx() else 16.dp.toPx()
 
-                    // Pulse ring
                     drawCircle(
-                        color = nodeColor.copy(alpha = pulseAlpha * 0.3f),
+                        color = nodeColor.copy(alpha = pulseAlpha * 0.35f),
                         radius = baseRadius * pulseScale,
                         center = pos,
-                        style = Stroke(width = 1.5f)
+                        style = Stroke(width = 2f)
                     )
                 }
 
@@ -145,67 +147,52 @@ fun MeshVisualization(
                     val nodeColor = getNodeColor(np)
                     val radius = if (i == 0) 12.dp.toPx() else 8.dp.toPx()
 
-                    // Outer glow
                     drawCircle(
                         color = nodeColor.copy(alpha = 0.25f),
-                        radius = radius * 1.4f,
+                        radius = radius * 1.5f,
                         center = pos
                     )
-
-                    // Node circle
                     drawCircle(
                         color = nodeColor,
                         radius = radius,
                         center = pos
                     )
-
-                    // Inner highlight
                     drawCircle(
-                        color = Color.White.copy(alpha = 0.3f),
+                        color = Color.White.copy(alpha = 0.35f),
                         radius = radius * 0.4f,
                         center = Offset(pos.x - radius * 0.2f, pos.y - radius * 0.2f)
                     )
                 }
-
-                // Draw labels
-                // (Note: Canvas doesn't support text directly, we use drawContext for labels)
             }
 
-            // Overlay labels using Compose
             for (i in nodePositions.indices) {
                 val np = nodePositions[i]
-                Box(
+                Text(
+                    text = np.label,
+                    color = Foreground.copy(alpha = 0.88f),
+                    fontSize = 10.sp,
+                    fontWeight = if (i == 0) FontWeight.Bold else FontWeight.Medium,
                     modifier = Modifier
-                        .fillMaxSize()
-                ) {
-                    Text(
-                        text = np.label,
-                        color = Foreground.copy(alpha = 0.8f),
-                        fontSize = 9.sp,
-                        fontWeight = if (i == 0) FontWeight.Bold else FontWeight.Normal,
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(
-                                start = (np.x * 300).dp.coerceAtMost(280.dp),
-                                top = ((np.y * 300) + 18).dp.coerceAtMost(290.dp)
-                            )
-                    )
-                }
+                        .align(Alignment.TopStart)
+                        .padding(
+                            start = (boxWidth * np.x - 16.dp).coerceIn(4.dp, (boxWidth - 56.dp).coerceAtLeast(4.dp)),
+                            top = (boxHeight * np.y + 16.dp).coerceIn(4.dp, (boxHeight - 20.dp).coerceAtLeast(4.dp))
+                        )
+                )
             }
         }
 
-        // Legend
         Spacer(modifier = Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            LegendItem(color = Accent, label = "Relay")
+            LegendItem(color = Accent, label = "Active / You")
             Spacer(modifier = Modifier.width(16.dp))
             LegendItem(color = Signal, label = "Gateway")
             Spacer(modifier = Modifier.width(16.dp))
-            LegendItem(color = Crisis, label = "You")
+            LegendItem(color = Crisis, label = "Alert")
         }
     }
 }

@@ -181,6 +181,22 @@ open class IdentityManager @Inject constructor(
     }
 
     /**
+     * Returns an 8-character uppercase hex short identifier derived from SHA-256(publicKey)
+     * (first 4 bytes), or fallback from deviceId hex characters when publicKey is unavailable.
+     */
+    open suspend fun getShortId(): String {
+        val id = getIdentitySync()
+        val pubKey = id?.publicKey
+        if (pubKey != null && pubKey.isNotEmpty()) {
+            val digest = MessageDigest.getInstance("SHA-256").digest(pubKey)
+            return digest.take(4).joinToString("") { "%02X".format(it) }
+        }
+        val devId = id?.deviceId ?: getDeviceId()
+        val hexOnly = devId.filter { it.lowercaseChar() in '0'..'9' || it.lowercaseChar() in 'a'..'f' }
+        return hexOnly.take(8).padEnd(8, '0').uppercase()
+    }
+
+    /**
      * Perform ECDH key agreement with a peer's public key to derive a shared secret.
      */
     open fun deriveSharedSecret(peerPublicKeyBytes: ByteArray): ByteArray? {

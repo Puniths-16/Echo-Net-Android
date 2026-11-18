@@ -5,12 +5,18 @@ import com.echonet.app.data.local.db.dao.DTNPacketDao
 import com.echonet.app.data.local.db.dao.MeshNodeDao
 import com.echonet.app.data.local.db.entity.DTNPacketEntity
 import com.echonet.app.data.local.db.entity.MeshNodeEntity
+import com.echonet.app.data.local.identity.ResponderAuthManager
+import com.echonet.app.data.local.identity.ResponderSession
+import com.echonet.app.data.local.mesh.RescueMeshEvent
+import com.echonet.app.data.local.mesh.ble.BleAdvertiserManager
+import com.echonet.app.data.local.mesh.ble.BleCapabilities
+import com.echonet.app.data.local.mesh.ble.BleDiscoveryManager
+import com.echonet.app.data.local.mesh.ble.BlePeerAgingEngine
 import com.echonet.app.data.model.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.random.Random
 import java.util.UUID
 
 data class NetworkState(
@@ -23,7 +29,11 @@ data class NetworkState(
     val internetAvailable: Boolean = false,
     val packetDeliveryRatio: Float? = null,
     val activeHops: Int = 0,
-    val transportState: TransportState = TransportState.DISCONNECTED
+    val transportState: TransportState = TransportState.DISCONNECTED,
+    val isBleScanning: Boolean = false,
+    val isBleAdvertising: Boolean = false,
+    val isRescueTeam: Boolean = false,
+    val responderLabel: String = "Citizen"
 )
 
 @Singleton
@@ -37,66 +47,107 @@ class NetworkRepository @Inject constructor(
     private val wifiDirectTransportManager: com.echonet.app.data.local.mesh.WifiDirectTransportManager,
     private val identityManager: com.echonet.app.data.local.identity.IdentityManager,
     private val packetForwardingEngine: com.echonet.app.data.local.mesh.PacketForwardingEngine,
-    private val researchLogDao: com.echonet.app.data.local.db.dao.ResearchLogDao
+    private val researchLogDao: com.echonet.app.data.local.db.dao.ResearchLogDao,
+    private val bleDiscoveryManager: BleDiscoveryManager? = null,
+    private val bleAdvertiserManager: BleAdvertiserManager? = null,
+    private val blePeerAgingEngine: BlePeerAgingEngine? = null,
+    private val responderAuthManager: ResponderAuthManager? = null
 ) {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val _state = MutableStateFlow(NetworkState(myBattery = batteryMonitor.getCurrentBatteryLevel()))
     val state: StateFlow<NetworkState> = _state.asStateFlow()
 
-    // Expose Room flows directly for screens that need them
     val nodesFlow: Flow<List<MeshNodeEntity>> = meshNodeDao.getAllNodes()
     val dtnQueueFlow: Flow<List<DTNPacketEntity>> = dtnPacketDao.getAllPackets()
+    val responderSession: StateFlow<ResponderSession> =
+        responderAuthManager?.session ?: MutableStateFlow(ResponderSession()).asStateFlow()
+    val rescueEvents: SharedFlow<RescueMeshEvent> = packetForwardingEngine.rescueEvents
 
-    private var isInitialized = false
+    private var isP2pScanning = false
+    private var isBleScanningFlag = false
 
     init {
         scope.launch {
             packetForwardingEngine.startup()
         }
-        // Collect preferences
+        blePeerAgingEngine?.start()
+
         scope.launch {
             preferencesManager.networkMode.collect { mode ->
                 _state.update { it.copy(mode = mode) }
-                if (!isInitialized) {
-                    isInitialized = true
-                }
+                refreshBleAdvertisingIfActive()
             }
         }
         scope.launch {
             preferencesManager.isGateway.collect { isGateway ->
                 _state.update { it.copy(isGateway = isGateway) }
+                refreshBleAdvertisingIfActive()
             }
         }
 
-        // Real Wi-Fi Direct Peer Discovery Status Tracking
+        responderAuthManager?.let { auth ->
+            scope.launch {
+                auth.session.collect { session ->
+                    _state.update {
+                        it.copy(
+                            isRescueTeam = session.isVerifiedRescueTeam,
+                            responderLabel = session.responderLabel
+                        )
+                    }
+                    if (_state.value.isScanning) {
+                        wifiDirectDiscoveryManager.refreshLocalServiceRegistration()
+                        refreshBleAdvertisingIfActive()
+                    }
+                }
+            }
+        }
+
+        // Combined Wi-Fi Direct + BLE Discovery Status Tracking
         scope.launch {
-            wifiDirectDiscoveryManager.isDiscovering.collect { isScanning ->
-                _state.update { it.copy(isScanning = isScanning) }
+            wifiDirectDiscoveryManager.isDiscovering.collect { scanning ->
+                isP2pScanning = scanning
+                _state.update { it.copy(isScanning = isP2pScanning || isBleScanningFlag) }
+            }
+        }
+        bleDiscoveryManager?.let { ble ->
+            scope.launch {
+                ble.isScanning.collect { scanning ->
+                    isBleScanningFlag = scanning
+                    _state.update {
+                        it.copy(
+                            isBleScanning = scanning,
+                            isScanning = isP2pScanning || isBleScanningFlag
+                        )
+                    }
+                }
+            }
+        }
+        bleAdvertiserManager?.let { adv ->
+            scope.launch {
+                adv.isAdvertising.collect { advertising ->
+                    _state.update { it.copy(isBleAdvertising = advertising) }
+                }
             }
         }
 
-        // Real Application TCP Transport State Tracking
         scope.launch {
             wifiDirectTransportManager.transportState.collect { transportState ->
                 _state.update { it.copy(transportState = transportState) }
             }
         }
 
-        // Real Battery Tracking
         scope.launch {
             batteryMonitor.getBatteryLevelUpdates().collect { level ->
                 _state.update { it.copy(myBattery = level) }
             }
         }
 
-        // Real Connectivity Tracking (User controls Peacetime ↔ Crisis mode per DEC-008 & AGENTS.md §4)
         scope.launch {
             connectivityMonitor.getConnectivityUpdates().collect { isConnected ->
                 _state.update { it.copy(internetAvailable = isConnected) }
             }
         }
 
-        // Sync Room data into NetworkState for backward compatibility with UI
         scope.launch {
             meshNodeDao.getAllNodes().collect { entities ->
                 val nodes = entities.map { it.toMeshNode() }
@@ -115,22 +166,57 @@ class NetworkRepository @Inject constructor(
             }
         }
 
-
-
         // Periodic cleanup of expired DTN packets
         scope.launch {
             while (isActive) {
-                delay(60_000) // Every minute
+                delay(60_000)
                 dtnPacketDao.deleteExpired()
             }
         }
     }
 
+    private fun refreshBleAdvertisingIfActive() {
+        val adv = bleAdvertiserManager ?: return
+        if (!adv.isSupported || !adv.hasAdvertisePermission()) return
+        if (!_state.value.isScanning && _state.value.mode != NetworkMode.CRISIS) return
+        startBleBeaconInternal()
+    }
 
+    private fun startBleBeaconInternal() {
+        val adv = bleAdvertiserManager ?: return
+        if (!adv.isSupported || !adv.hasAdvertisePermission()) return
+        scope.launch {
+            val shortId = identityManager.getShortId()
+            val nodeName = identityManager.getNodeName()
+            val current = _state.value
+            val isCrisis = current.mode == NetworkMode.CRISIS
+            val caps = BleCapabilities(
+                wifiDirect = wifiDirectDiscoveryManager.isSupported,
+                relay = true,
+                batterySaver = current.myBattery < 15,
+                crisisMode = isCrisis,
+                gateway = current.isGateway,
+                rescueTeam = responderAuthManager?.isVerifiedRescueTeam() == true
+            )
+            adv.startAdvertising(
+                shortId = shortId,
+                nodeName = nodeName,
+                capabilities = caps,
+                isCrisisMode = isCrisis,
+                batteryPercent = current.myBattery
+            )
+        }
+    }
 
     fun switchMode(mode: NetworkMode) {
         scope.launch {
             preferencesManager.setNetworkMode(mode)
+            val syncedAiMode = if (mode == NetworkMode.CRISIS) {
+                com.echonet.app.data.local.ai.AiMode.DISASTER
+            } else {
+                com.echonet.app.data.local.ai.AiMode.NORMAL
+            }
+            preferencesManager.setAiMode(syncedAiMode)
         }
     }
 
@@ -177,7 +263,6 @@ class NetworkRepository @Inject constructor(
                 )
             )
 
-            // DURABILITY FIRST: Always persist to Room before attempting any network transmission
             val entity = DTNPacketEntity(
                 packetId = packet.packetId,
                 sourceNodeId = packet.sourceNodeId,
@@ -197,8 +282,6 @@ class NetworkRepository @Inject constructor(
                 status = PacketStatus.QUEUED
             )
             dtnPacketDao.insert(entity)
-
-            // Trigger forwarding through the MANET forwarding engine
             packetForwardingEngine.forwardPacketToBestRelay(entity)
         }
     }
@@ -208,15 +291,26 @@ class NetworkRepository @Inject constructor(
     }
 
     fun scanForNodes(): Boolean {
-        return wifiDirectDiscoveryManager.startDiscovery()
+        val isCrisis = _state.value.mode == NetworkMode.CRISIS
+        val p2pStarted = wifiDirectDiscoveryManager.startDiscovery()
+        val bleStarted = bleDiscoveryManager?.startScanning(isCrisisMode = isCrisis) == true
+        startBleBeaconInternal()
+        blePeerAgingEngine?.start()
+        return p2pStarted || bleStarted
     }
 
     fun stopScanning() {
         wifiDirectDiscoveryManager.stopDiscovery()
+        bleDiscoveryManager?.stopScanning()
+        bleAdvertiserManager?.stopAdvertising()
     }
 
-    fun connectToPeer(peerAddress: String): Boolean {
-        return wifiDirectDiscoveryManager.connect(peerAddress)
+    fun connectToPeer(peerAddressOrNodeId: String): Boolean {
+        val targetNode = _state.value.nodes.firstOrNull { it.id == peerAddressOrNodeId }
+        return wifiDirectDiscoveryManager.connect(
+            peerAddressOrNodeId,
+            role = targetNode?.role ?: NodeRole.ENDPOINT
+        )
     }
 
     fun disconnectPeer() {
@@ -230,7 +324,6 @@ class NetworkRepository @Inject constructor(
     }
 }
 
-// Extension functions to convert between Room entities and domain models
 private fun MeshNodeEntity.toMeshNode() = MeshNode(
     id = id,
     name = name,
@@ -243,7 +336,9 @@ private fun MeshNodeEntity.toMeshNode() = MeshNode(
     isGateway = isGateway,
     lat = lat,
     lng = lng,
-    state = state
+    state = state,
+    capabilities = capabilities,
+    isRescueTeam = capabilities.contains("RESCUE_TEAM")
 )
 
 private fun DTNPacketEntity.toDTNPacket() = DTNPacket(

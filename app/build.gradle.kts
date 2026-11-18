@@ -20,7 +20,19 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        create("debugConfig") {
+            storeFile = file("${rootDir}/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debugConfig")
+        }
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -45,7 +57,6 @@ dependencies {
     implementation(libs.compose.ui)
     implementation(libs.compose.ui.graphics)
     implementation(libs.compose.ui.tooling.preview)
-    implementation(libs.compose.ui.text.google.fonts)
     implementation(libs.compose.material3)
     implementation(libs.compose.material.icons.extended)
     implementation(libs.compose.animation)
@@ -88,8 +99,8 @@ dependencies {
     implementation(libs.firebase.firestore)
     implementation(libs.firebase.messaging)
 
-    // MediaPipe GenAI (Local LLM)
-    implementation(libs.mediapipe.genai)
+    // Local LLM (llama.cpp GGUF prebuilt AAR)
+    implementation(libs.llamacpp.kotlin)
 
     // Unit Testing
     testImplementation("junit:junit:4.13.2")
@@ -97,4 +108,13 @@ dependencies {
     testImplementation(libs.turbine)
     testImplementation(libs.mockk)
     testImplementation(libs.room.testing)
+}
+
+configurations.all {
+    resolutionStrategy {
+        force(
+            "androidx.core:core-ktx:1.15.0",
+            "androidx.core:core:1.15.0"
+        )
+    }
 }

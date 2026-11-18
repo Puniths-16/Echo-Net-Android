@@ -364,34 +364,31 @@ open class WifiDirectTransportManager @Inject constructor(
                         )
                     }
                     is PacketValidationResult.Valid -> {
-                        val entity = packet.toEntity(status = validation.targetStatus)
-                        dtnPacketDao.insert(entity)
-
-                        if (validation.targetStatus == PacketStatus.DELIVERED) {
-                            researchLogDao.insert(
-                                ResearchLogEntity(
-                                    eventType = "PACKET_DELIVERED",
-                                    packetId = packet.packetId,
-                                    nodeId = localNodeId,
-                                    details = "Packet delivered to destination node $localNodeId from ${packet.sourceNodeId}"
-                                )
-                            )
+                        val engine = getEngine()
+                        if (engine != null) {
+                            engine.onPacketReceived(packet, peerIp)
                         } else {
-                            researchLogDao.insert(
-                                ResearchLogEntity(
-                                    eventType = "PACKET_STORED",
-                                    packetId = packet.packetId,
-                                    nodeId = packet.sourceNodeId,
-                                    details = "Packet stored for forwarding to ${packet.destinationNodeId}"
+                            val entity = packet.toEntity(status = validation.targetStatus)
+                            dtnPacketDao.insert(entity)
+
+                            if (validation.targetStatus == PacketStatus.DELIVERED) {
+                                researchLogDao.insert(
+                                    ResearchLogEntity(
+                                        eventType = "PACKET_DELIVERED",
+                                        packetId = packet.packetId,
+                                        nodeId = localNodeId,
+                                        details = "Packet delivered to destination node $localNodeId from ${packet.sourceNodeId}"
+                                    )
                                 )
-                            )
-                            // If destination peer is already connected, forward immediately
-                            val engine = getEngine()
-                            val targetPeerIp = engine?.getPeerIpForNode(packet.destinationNodeId)
-                            if (targetPeerIp != null && connectedPeers.containsKey(targetPeerIp)) {
-                                scope.launch(Dispatchers.IO) {
-                                    engine.forwardSinglePacket(entity, targetPeerIp, packet.destinationNodeId)
-                                }
+                            } else {
+                                researchLogDao.insert(
+                                    ResearchLogEntity(
+                                        eventType = "PACKET_STORED",
+                                        packetId = packet.packetId,
+                                        nodeId = packet.sourceNodeId,
+                                        details = "Packet stored for forwarding to ${packet.destinationNodeId}"
+                                    )
+                                )
                             }
                         }
                     }

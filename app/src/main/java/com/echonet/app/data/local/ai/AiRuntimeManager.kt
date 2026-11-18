@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -82,20 +83,25 @@ class AiRuntimeManager @Inject constructor(
             _lastInitLog.value = "Scanning for models..."
             Log.i(TAG, "=== AiRuntimeManager: BEGIN INIT ===")
 
-            // Step 1: Scan repository for installed model
-            modelRepository.scanInstalledModels()
+            // Step 1: Scan repository for installed model off the Main thread
+            withContext(Dispatchers.IO) {
+                modelRepository.scanInstalledModels()
+            }
             val installed = modelRepository.installedModel.value
 
             // Step 2: Try repository model first
             if (installed != null) {
                 val modelFile = File(installed.localFilePath)
+                val (exists, fileSize, canRead) = withContext(Dispatchers.IO) {
+                    Triple(modelFile.exists(), modelFile.length(), modelFile.canRead())
+                }
                 Log.i(TAG, "Repository model: ${installed.manifest.displayName}")
                 Log.i(TAG, "  Path: ${installed.localFilePath}")
-                Log.i(TAG, "  Exists: ${modelFile.exists()}")
-                Log.i(TAG, "  Size: ${modelFile.length()} bytes")
-                Log.i(TAG, "  Readable: ${modelFile.canRead()}")
+                Log.i(TAG, "  Exists: $exists")
+                Log.i(TAG, "  Size: $fileSize bytes")
+                Log.i(TAG, "  Readable: $canRead")
 
-                if (modelFile.exists() && modelFile.length() >= MIN_MODEL_SIZE_BYTES && modelFile.canRead()) {
+                if (exists && fileSize >= MIN_MODEL_SIZE_BYTES && canRead) {
                     _lastInitLog.value = "Loading ${installed.manifest.displayName}..."
                     val loaded = llmService.loadModel(modelFile, installed.manifest)
                     if (loaded) {
@@ -163,11 +169,13 @@ class AiRuntimeManager @Inject constructor(
             val installed = modelRepository.installedModel.value ?: return@launch
             val modelFile = File(installed.localFilePath)
 
+            val fileReady = withContext(Dispatchers.IO) {
+                modelFile.exists() && modelFile.length() >= MIN_MODEL_SIZE_BYTES
+            }
             Log.i(TAG, "Post-install activation: ${installed.manifest.displayName}")
             Log.i(TAG, "  Path: ${installed.localFilePath}")
-            Log.i(TAG, "  Size: ${modelFile.length()} bytes")
 
-            if (modelFile.exists() && modelFile.length() >= MIN_MODEL_SIZE_BYTES) {
+            if (fileReady) {
                 _lastInitLog.value = "Activating ${installed.manifest.displayName}..."
                 val loaded = llmService.loadModel(modelFile, installed.manifest)
                 if (loaded) {

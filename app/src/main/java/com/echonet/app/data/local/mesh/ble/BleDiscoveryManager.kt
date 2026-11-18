@@ -210,14 +210,15 @@ class BleDiscoveryManager @Inject constructor(
 
     suspend fun handleScanResult(result: ScanResult) {
         val serviceData = result.scanRecord?.getServiceData(BleBeaconPayload.ECHO_NET_PARCEL_UUID)
-        val parsedPayload = BleBeaconPayload.parse(serviceData)
+        val parsedPayload = BleBeaconPayload.parse(serviceData) ?: return
 
         val deviceAddress = result.device.address ?: return
         val rawRssi = result.rssi
         val now = System.currentTimeMillis()
 
-        val shortId = parsedPayload?.shortId ?: deviceAddress.replace(":", "").takeLast(8).uppercase()
-        val capabilities = parsedPayload?.capabilities
+        val shortId = parsedPayload.shortId
+        val capabilities = parsedPayload.capabilities
+        val scanName = result.scanRecord?.deviceName?.trim()?.takeIf { it.isNotBlank() }
 
         val existing = meshNodeDao.getById(shortId) ?: meshNodeDao.getById(deviceAddress)
         val updated = buildOrUpdateBleNode(
@@ -226,7 +227,8 @@ class BleDiscoveryManager @Inject constructor(
             deviceAddress = deviceAddress,
             rssi = rawRssi,
             capabilities = capabilities,
-            timestamp = now
+            timestamp = now,
+            advertisedName = scanName
         )
 
         meshNodeDao.upsert(updated)
@@ -290,11 +292,19 @@ class BleDiscoveryManager @Inject constructor(
             deviceAddress: String,
             rssi: Int,
             capabilities: BleCapabilities?,
-            timestamp: Long = System.currentTimeMillis()
+            timestamp: Long = System.currentTimeMillis(),
+            advertisedName: String? = null
         ): MeshNodeEntity {
             val resolvedId = shortId
-            val resolvedName = existing?.name ?: "Node-$shortId"
-            val role = if (capabilities?.relay == true) NodeRole.RELAY else (existing?.role ?: NodeRole.ENDPOINT)
+            val resolvedName = existing?.name?.takeIf { !it.startsWith("Node-") }
+                ?: advertisedName
+                ?: existing?.name
+                ?: "ECHO-$shortId"
+            val role = when {
+                capabilities?.gateway == true -> NodeRole.GATEWAY
+                capabilities?.relay == true -> NodeRole.RELAY
+                else -> existing?.role ?: NodeRole.ENDPOINT
+            }
             val isGateway = capabilities?.gateway ?: (existing?.isGateway ?: false)
 
             val capList = mutableListOf<String>()
@@ -303,13 +313,14 @@ class BleDiscoveryManager @Inject constructor(
             if (capabilities?.batterySaver == true) capList.add("BATTERY_SAVER")
             if (capabilities?.crisisMode == true) capList.add("CRISIS_MODE")
             if (capabilities?.gateway == true) capList.add("GATEWAY")
+            if (capabilities?.rescueTeam == true) capList.add("RESCUE_TEAM")
 
             return if (existing != null) {
                 existing.copy(
                     id = resolvedId,
                     name = resolvedName,
-                    signalStrength = rssi, // Real RSSI (dBm)
-                    distance = 0.0, // Truthful: distance is unmeasured
+                    signalStrength = rssi,
+                    distance = 0.0,
                     lastSeen = timestamp,
                     role = role,
                     isGateway = isGateway,
@@ -320,10 +331,10 @@ class BleDiscoveryManager @Inject constructor(
                 MeshNodeEntity(
                     id = resolvedId,
                     name = resolvedName,
-                    distance = 0.0, // Truthful: distance is unmeasured
-                    signalStrength = rssi, // Real RSSI (dBm)
+                    distance = 0.0,
+                    signalStrength = rssi,
                     battery = 0,
-                    hopCount = 1, // Direct radio 1-hop neighbor
+                    hopCount = 1,
                     role = role,
                     lastSeen = timestamp,
                     isGateway = isGateway,

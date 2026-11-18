@@ -201,7 +201,7 @@ class BleAndTransportStressTest {
 
     @Test
     fun testBleCapabilitiesReservedBitsMaskedOut() {
-        // Bits 5..7 are reserved. Verify they do not corrupt known flags.
+        // Bits 6..7 are reserved. Verify they do not corrupt known flags (bits 0..5).
         val maskWithReservedBits: Byte = 0xFF.toByte() // all bits set
         val caps = BleCapabilities.fromBitmask(maskWithReservedBits)
         assertTrue(caps.wifiDirect)
@@ -209,10 +209,11 @@ class BleAndTransportStressTest {
         assertTrue(caps.batterySaver)
         assertTrue(caps.crisisMode)
         assertTrue(caps.gateway)
+        assertTrue(caps.rescueTeam)
 
-        // Serializing back masks out bits 5..7 (0x1F)
+        // Serializing back masks out reserved bits 6..7 (0x3F)
         val serializedMask = caps.toBitmask()
-        assertEquals(0x1F.toByte(), serializedMask)
+        assertEquals(0x3F.toByte(), serializedMask)
     }
 
     // =========================================================================

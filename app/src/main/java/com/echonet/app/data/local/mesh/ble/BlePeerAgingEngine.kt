@@ -50,6 +50,18 @@ class BlePeerAgingEngine @Inject constructor(
         }
 
         for (node in nodes) {
+            val elapsed = currentTime - node.lastSeen
+            if (node.state != NodeState.CONNECTED && elapsed >= PURGE_THRESHOLD_MS) {
+                meshNodeDao.deleteById(node.id)
+                researchLogDao.insert(
+                    ResearchLogEntity(
+                        eventType = "PEER_PURGED",
+                        nodeId = node.id,
+                        details = "Purged unreachable node ${node.id} after ${elapsed}ms"
+                    )
+                )
+                continue
+            }
             val newState = evaluateNodeState(node.state, node.lastSeen, currentTime)
             if (newState != node.state) {
                 val updated = node.copy(state = newState)
@@ -58,7 +70,7 @@ class BlePeerAgingEngine @Inject constructor(
                     ResearchLogEntity(
                         eventType = "PEER_AGED",
                         nodeId = node.id,
-                        details = "Node ${node.id} aged from ${node.state} to $newState (lastSeen=${node.lastSeen}, elapsed=${currentTime - node.lastSeen}ms)"
+                        details = "Node ${node.id} aged from ${node.state} to $newState (lastSeen=${node.lastSeen}, elapsed=${elapsed}ms)"
                     )
                 )
             }

@@ -1,7 +1,12 @@
 package com.echonet.app.ui.screens.ai
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -14,12 +19,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.echonet.app.data.local.ai.*
+import com.echonet.app.ui.components.Badge
+import com.echonet.app.ui.components.EchoNetCard
+import com.echonet.app.ui.components.GlassyBackdrop
+import com.echonet.app.ui.components.GlassyPill
 import com.echonet.app.ui.theme.*
 
 @Composable
@@ -36,380 +45,505 @@ fun AiModelsScreen(
     val availableStorageMb by viewModel.availableStorageMb.collectAsState()
     val showReplaceDialog by viewModel.showReplaceDialog.collectAsState()
 
-    // Replace confirmation dialog
+    val isImporting = downloadState is DownloadState.Downloading ||
+        downloadState is DownloadState.Verifying ||
+        downloadState is DownloadState.Activating
+
+    val ggufPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importModelFromUri(uri)
+        }
+    }
+
     showReplaceDialog?.let { manifest ->
         AlertDialog(
             onDismissRequest = { viewModel.dismissReplaceDialog() },
-            title = { Text("Replace Current Model?", color = Foreground) },
+            title = { Text("Replace Current Model?", color = Foreground, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "Installing ${manifest.displayName} will remove the currently installed model to free storage. Continue?",
+                    "Importing or switching to ${manifest.displayName} will replace the currently active model binary. Continue?",
                     color = MutedForeground
                 )
             },
             confirmButton = {
-                TextButton(onClick = { viewModel.confirmReplace(manifest) }) {
-                    Text("Replace", color = Crisis)
+                Button(
+                    onClick = { viewModel.confirmReplace(manifest) },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Crisis)
+                ) {
+                    Text("Replace", color = Color.White)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { viewModel.dismissReplaceDialog() }) {
+                TextButton(
+                    onClick = { viewModel.dismissReplaceDialog() },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
                     Text("Cancel", color = MutedForeground)
                 }
             },
-            containerColor = Card
+            containerColor = CardGlassStrong,
+            shape = RoundedCornerShape(24.dp)
         )
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().background(Background),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        // Header
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onNavigateBack) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = Foreground)
+    GlassyBackdrop(isCrisis = aiMode == AiMode.DISASTER) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Header
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onNavigateBack,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("ai_models_back_button")
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = "Back to AI Aid",
+                                tint = Foreground
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Column {
+                            Text("AI Model & Runtime", style = MaterialTheme.typography.headlineMedium, color = Foreground)
+                            Text("On-device GGUF Engine", style = MaterialTheme.typography.labelSmall, color = MutedForeground)
+                        }
+                    }
+                    GlassyPill(
+                        text = "llama.cpp",
+                        accentColor = Signal,
+                        icon = Icons.Outlined.Memory
+                    )
                 }
-                Text("AI Models", style = MaterialTheme.typography.headlineLarge, color = Foreground)
             }
-        }
 
-        // AI Mode Toggle
-        item {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = CardGlass,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Text("Operating Mode", style = MaterialTheme.typography.titleMedium, color = Foreground)
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AiMode.values().forEach { mode ->
-                            val isSelected = aiMode == mode
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isSelected) {
-                                    if (mode == AiMode.DISASTER) Crisis.copy(alpha = 0.2f) else Accent.copy(alpha = 0.2f)
-                                } else CardElevated,
-                                modifier = Modifier.weight(1f),
-                                onClick = { viewModel.setAiMode(mode) }
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
+            // Operating Mode Toggle
+            item {
+                EchoNetCard(contentPadding = PaddingValues(18.dp)) {
+                    Column {
+                        Text("Assistant Operating Mode", style = MaterialTheme.typography.titleMedium, color = Foreground)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            "Synced automatically when toggling Peacetime / Crisis Mode on Status; Disaster mode uses concise steps and reserves <=15% battery for SOS/mesh.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MutedForeground
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            AiMode.entries.forEach { mode ->
+                                val isSelected = aiMode == mode
+                                val modeColor = if (mode == AiMode.DISASTER) Crisis else Accent
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 52.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(
+                                            if (isSelected) modeColor.copy(alpha = 0.20f)
+                                            else CardElevated.copy(alpha = 0.55f)
+                                        )
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (isSelected) modeColor.copy(alpha = 0.65f) else Border.copy(alpha = 0.45f),
+                                            shape = RoundedCornerShape(14.dp)
+                                        )
+                                        .clickable { viewModel.setAiMode(mode) }
+                                        .testTag("ai_mode_${mode.name.lowercase()}")
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        if (mode == AiMode.NORMAL) "🌐" else "🚨",
-                                        style = MaterialTheme.typography.headlineMedium
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        mode.name,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isSelected) {
-                                            if (mode == AiMode.DISASTER) Crisis else Accent
-                                        } else MutedForeground
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (mode == AiMode.DISASTER) Icons.Outlined.WarningAmber else Icons.Outlined.Shield,
+                                            contentDescription = null,
+                                            tint = if (isSelected) modeColor else MutedForeground,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = if (mode == AiMode.DISASTER) "DISASTER" else "NORMAL",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isSelected) modeColor else MutedForeground
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
 
-        // Current Model Status
-        item {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = CardGlass,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Active Model", style = MaterialTheme.typography.titleMedium, color = Foreground)
-                        if (installedModel != null) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Surface(shape = RoundedCornerShape(6.dp), color = Accent.copy(alpha = 0.2f)) {
-                                Text(
-                                    "ACTIVE", style = MaterialTheme.typography.labelSmall,
-                                    color = Accent, fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
-                            // Runtime status chip — shows actual LLM engine state
-                            Spacer(modifier = Modifier.width(4.dp))
-                            val rtLabel = when (runtimeState) {
-                                is LlmState.Ready -> "RUNTIME READY"
-                                is LlmState.Initializing -> "INITIALIZING..."
-                                is LlmState.LoadingTokenizer -> "TOKENIZER..."
-                                is LlmState.AllocatingMemory -> "ALLOCATING RAM..."
-                                is LlmState.WarmingUp -> "WARMING UP..."
-                                is LlmState.Loading -> "LOADING..."
-                                is LlmState.Error -> "RUNTIME ERROR"
-                                is LlmState.NotLoaded -> "NOT LOADED"
-                            }
-                            val rtColor = when (runtimeState) {
-                                is LlmState.Ready -> Accent
-                                is LlmState.Loading,
-                                is LlmState.Initializing,
-                                is LlmState.LoadingTokenizer,
-                                is LlmState.AllocatingMemory,
-                                is LlmState.WarmingUp -> Warning
-                                is LlmState.Error -> Crisis
-                                is LlmState.NotLoaded -> MutedForeground
-                            }
-                            Surface(shape = RoundedCornerShape(6.dp), color = rtColor.copy(alpha = 0.2f)) {
-                                Text(
-                                    rtLabel, style = MaterialTheme.typography.labelSmall,
-                                    color = rtColor, fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    if (installedModel != null) {
-                        val model = installedModel!!
-                        Text(model.manifest.displayName, style = MaterialTheme.typography.titleLarge, color = Foreground)
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        // Metrics grid
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MetricChip("Health", model.healthStatus.name, if (model.healthStatus == ModelHealthStatus.HEALTHY) Accent else Crisis, Modifier.weight(1f))
-                            MetricChip("Checksum", if (model.checksumVerified) "Verified ✓" else "Unverified", if (model.checksumVerified) Accent else Warning, Modifier.weight(1f))
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MetricChip("Backend", model.manifest.inferenceBackend.name, Signal, Modifier.weight(1f))
-                            MetricChip("Format", model.manifest.modelFormat.name, MutedForeground, Modifier.weight(1f))
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MetricChip("RAM", "${model.manifest.ramRequirementMb} MB", Warning, Modifier.weight(1f))
-                            MetricChip("Context", "${model.manifest.contextWindow} tokens", Signal, Modifier.weight(1f))
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        MetricChip(
-                            "Size",
-                            "${model.manifest.fileSizeBytes / (1024 * 1024)} MB",
-                            MutedForeground,
-                            Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Button(
-                            onClick = { viewModel.deleteModel(model.manifest.modelId) },
-                            colors = ButtonDefaults.buttonColors(containerColor = Crisis.copy(alpha = 0.2f)),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Outlined.Delete, null, tint = Crisis, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Delete Model", color = Crisis)
-                        }
-                    } else {
-                        // No model installed
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(CardElevated)
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("⚡", style = MaterialTheme.typography.headlineLarge)
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text("No model installed", style = MaterialTheme.typography.titleMedium, color = Foreground)
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text("Emergency Fallback Engine active", style = MaterialTheme.typography.bodySmall, color = Accent)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Download Progress (if active)
-        if (downloadState !is DownloadState.Idle && downloadState !is DownloadState.Completed) {
+            // Active Model Status & SAF Importer
             item {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = CardGlass,
-                    modifier = Modifier.fillMaxWidth().animateContentSize()
+                val isRuntimeReady = runtimeState is LlmState.Ready
+                EchoNetCard(
+                    accentTint = when {
+                        isRuntimeReady -> Accent
+                        runtimeState is LlmState.Error -> Crisis
+                        installedModel != null -> Signal
+                        else -> null
+                    },
+                    contentPadding = PaddingValues(18.dp)
                 ) {
-                    Column(modifier = Modifier.padding(20.dp)) {
-                        val stateLabel = when (downloadState) {
-                            is DownloadState.Queued -> "Queued..."
-                            is DownloadState.Downloading -> "Downloading..."
-                            is DownloadState.Paused -> "Paused"
-                            is DownloadState.Verifying -> "Verifying checksum..."
-                            is DownloadState.Extracting -> "Extracting..."
-                            is DownloadState.Activating -> "Activating..."
-                            is DownloadState.Failed -> "❌ Failed"
-                            is DownloadState.Corrupted -> "⚠️ Corrupted"
-                            is DownloadState.Cancelled -> "Cancelled"
-                            else -> ""
-                        }
-                        Text(stateLabel, style = MaterialTheme.typography.titleMedium, color = Foreground)
-
-                        if (downloadState is DownloadState.Downloading) {
-                            val dl = downloadState as DownloadState.Downloading
-                            Spacer(modifier = Modifier.height(12.dp))
-                            LinearProgressIndicator(
-                                progress = { dl.progress },
-                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-                                color = Accent,
-                                trackColor = CardElevated
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                "${(dl.progress * 100).toInt()}% · ${dl.bytesDownloaded / (1024 * 1024)} MB / ${dl.totalBytes / (1024 * 1024)} MB",
-                                style = MaterialTheme.typography.bodySmall, color = MutedForeground
-                            )
-                        }
-
-                        if (downloadState is DownloadState.Failed) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text((downloadState as DownloadState.Failed).reason, style = MaterialTheme.typography.bodySmall, color = Crisis)
-                            Spacer(modifier = Modifier.height(8.dp))
-                            TextButton(onClick = { viewModel.resetDownloadState() }) {
-                                Text("Dismiss", color = MutedForeground)
-                            }
-                        }
-
-                        if (downloadState is DownloadState.Corrupted) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text((downloadState as DownloadState.Corrupted).reason, style = MaterialTheme.typography.bodySmall, color = Crisis)
-                            Text("Previous model preserved.", style = MaterialTheme.typography.bodySmall, color = Accent)
-                            Spacer(modifier = Modifier.height(8.dp))
-                            TextButton(onClick = { viewModel.resetDownloadState() }) {
-                                Text("Dismiss", color = MutedForeground)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Storage Info
-        item {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = CardGlass,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Storage, null, tint = Signal, modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text("Available Storage: ", style = MaterialTheme.typography.bodyMedium, color = MutedForeground)
-                    Text("${availableStorageMb} MB", style = MaterialTheme.typography.bodyMedium, color = Foreground, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-
-        // Available Models Catalog
-        item {
-            Text("Available Models", style = MaterialTheme.typography.titleMedium, color = Foreground)
-        }
-
-        items(availableModels) { manifest ->
-            val isInstalled = installedModel?.manifest?.modelId == manifest.modelId
-            val isRecommended = recommendedModel?.modelId == manifest.modelId
-            val isDownloading = downloadState !is DownloadState.Idle && downloadState !is DownloadState.Completed && downloadState !is DownloadState.Failed
-
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = CardGlass,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(manifest.displayName, style = MaterialTheme.typography.titleMedium, color = Foreground, modifier = Modifier.weight(1f))
-                        if (isInstalled) {
-                            Surface(shape = RoundedCornerShape(6.dp), color = Accent.copy(alpha = 0.2f)) {
-                                Text("INSTALLED", style = MaterialTheme.typography.labelSmall, color = Accent, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
-                            }
-                        }
-                        if (isRecommended && !isInstalled) {
-                            Surface(shape = RoundedCornerShape(6.dp), color = Signal.copy(alpha = 0.2f)) {
-                                Text("RECOMMENDED", style = MaterialTheme.typography.labelSmall, color = Signal, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
-                            }
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(manifest.description, style = MaterialTheme.typography.bodySmall, color = MutedForeground)
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricChip("Params", manifest.parameterCount, Accent, Modifier.weight(1f))
-                        MetricChip("RAM", "${manifest.ramRequirementMb} MB", Warning, Modifier.weight(1f))
-                        MetricChip("Size", "${manifest.fileSizeBytes / (1024 * 1024)} MB", MutedForeground, Modifier.weight(1f))
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricChip("Backend", manifest.inferenceBackend.name, Signal, Modifier.weight(1f))
-                        MetricChip("Context", "${manifest.contextWindow}", Signal, Modifier.weight(1f))
-                        if (manifest.disasterModeOptimized) {
-                            MetricChip("Disaster", "Optimized", Crisis, Modifier.weight(1f))
-                        } else {
-                            MetricChip("Mode", "General", MutedForeground, Modifier.weight(1f))
-                        }
-                    }
-
-                    // Compatibility warning
-                    if (manifest.fileSizeBytes / (1024 * 1024) > availableStorageMb) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("⚠️ Insufficient storage", style = MaterialTheme.typography.bodySmall, color = Crisis)
-                    }
-
-                    if (!isInstalled) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Button(
-                            onClick = { viewModel.installModel(manifest) },
-                            enabled = !isDownloading && manifest.fileSizeBytes / (1024 * 1024) <= availableStorageMb,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Accent,
-                                disabledContainerColor = CardElevated
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Icon(Icons.Outlined.Download, null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Install Model")
+                            Text("Active Model", style = MaterialTheme.typography.titleMedium, color = Foreground)
+                            if (installedModel != null) {
+                                val (rtLabel, rtColor) = when (runtimeState) {
+                                    is LlmState.Ready -> "RUNTIME READY" to Accent
+                                    is LlmState.Initializing -> "INITIALIZING" to Warning
+                                    is LlmState.LoadingTokenizer -> "TOKENIZER" to Warning
+                                    is LlmState.AllocatingMemory -> "ALLOCATING RAM" to Warning
+                                    is LlmState.WarmingUp -> "WARMING UP" to Warning
+                                    is LlmState.Loading -> "LOADING" to Warning
+                                    is LlmState.Error -> "RUNTIME ERROR" to Crisis
+                                    is LlmState.NotLoaded -> "STANDBY" to MutedForeground
+                                }
+                                Badge(text = rtLabel, color = rtColor)
+                            } else {
+                                Badge(text = "TRIAGE ACTIVE", color = Accent)
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        if (installedModel != null) {
+                            val model = installedModel!!
+                            Text(model.manifest.displayName, style = MaterialTheme.typography.titleLarge, color = Foreground)
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                MetricChip("Health", model.healthStatus.name, if (model.healthStatus == ModelHealthStatus.HEALTHY) Accent else Crisis, Modifier.weight(1f))
+                                MetricChip("Digest", if (model.checksumVerified) "Verified" else "Unverified", if (model.checksumVerified) Accent else Warning, Modifier.weight(1f))
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                MetricChip("Backend", model.manifest.inferenceBackend.name, Signal, Modifier.weight(1f))
+                                MetricChip("Format", model.manifest.modelFormat.name, Foreground, Modifier.weight(1f))
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                MetricChip("RAM Cap", "${model.manifest.ramRequirementMb} MB", Warning, Modifier.weight(1f))
+                                MetricChip("Context", "${model.manifest.contextWindow} tok", Signal, Modifier.weight(1f))
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            MetricChip(
+                                "File Size · SHA-256",
+                                "${model.manifest.fileSizeBytes / (1024 * 1024)} MB · ${model.manifest.sha256Checksum.take(12)}…",
+                                MutedForeground,
+                                Modifier.fillMaxWidth()
+                            )
+
+                            if (runtimeState is LlmState.Error) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                val errorMsg = (runtimeState as LlmState.Error).message
+                                Text(
+                                    text = "Runtime note: $errorMsg",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Crisis
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                OutlinedButton(
+                                    onClick = { viewModel.retryRuntimeActivation() },
+                                    border = BorderStroke(1.dp, Signal),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                ) {
+                                    Icon(Icons.Outlined.Refresh, contentDescription = null, tint = Signal, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Retry Engine Load", color = Foreground)
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { ggufPickerLauncher.launch(arrayOf("*/*")) },
+                                    enabled = !isImporting,
+                                    border = BorderStroke(1.dp, Accent.copy(alpha = 0.65f)),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("replace_gguf_button")
+                                ) {
+                                    Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = Accent, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Replace .gguf", color = Accent, maxLines = 1)
+                                }
+                                Button(
+                                    onClick = { viewModel.deleteModel(model.manifest.modelId) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Crisis.copy(alpha = 0.22f)),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("delete_model_button")
+                                ) {
+                                    Icon(Icons.Outlined.Delete, contentDescription = null, tint = Crisis, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Remove", color = Crisis, maxLines = 1)
+                                }
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(CardElevated.copy(alpha = 0.60f))
+                                    .border(1.dp, Border.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                                    .padding(20.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Psychology,
+                                        contentDescription = null,
+                                        tint = Signal,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text("No GGUF Model Imported", style = MaterialTheme.typography.titleMedium, color = Foreground)
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        "Deterministic START Triage & all 12 verified protocols remain 100% active without an LLM.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Accent
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Button(
+                                onClick = { ggufPickerLauncher.launch(arrayOf("*/*")) },
+                                enabled = !isImporting,
+                                colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("import_gguf_button")
+                            ) {
+                                Icon(Icons.Outlined.UploadFile, contentDescription = null, tint = Background, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Import .gguf Model File", color = Background, fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { viewModel.scanSideloadedModels() },
+                                enabled = !isImporting,
+                                border = BorderStroke(1.dp, Signal.copy(alpha = 0.65f)),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("scan_sideload_button")
+                            ) {
+                                Icon(Icons.Outlined.Search, contentDescription = null, tint = Signal, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Scan /sdcard/Download/ for GGUF", color = Foreground)
+                            }
                         }
                     }
                 }
             }
-        }
 
-        // Bottom spacer for nav bar
-        item {
-            Spacer(modifier = Modifier.height(80.dp))
+            // Import Progress / Failure Feedback Card
+            if (downloadState !is DownloadState.Idle && downloadState !is DownloadState.Completed) {
+                item {
+                    EchoNetCard(
+                        accentTint = when (downloadState) {
+                            is DownloadState.Failed, is DownloadState.Corrupted -> Crisis
+                            else -> Signal
+                        },
+                        contentPadding = PaddingValues(18.dp),
+                        modifier = Modifier.animateContentSize()
+                    ) {
+                        Column {
+                            val stateLabel = when (downloadState) {
+                                is DownloadState.Queued -> "Queued..."
+                                is DownloadState.Downloading -> "Importing GGUF Binary..."
+                                is DownloadState.Paused -> "Paused"
+                                is DownloadState.Verifying -> "Computing SHA-256 Digest..."
+                                is DownloadState.Extracting -> "Preparing Storage..."
+                                is DownloadState.Activating -> "Activating llama.cpp Context..."
+                                is DownloadState.Failed -> "Import Unavailable"
+                                is DownloadState.Corrupted -> "Invalid GGUF File"
+                                is DownloadState.Cancelled -> "Cancelled"
+                                else -> ""
+                            }
+                            Text(stateLabel, style = MaterialTheme.typography.titleMedium, color = Foreground)
+
+                            if (downloadState is DownloadState.Downloading) {
+                                val dl = downloadState as DownloadState.Downloading
+                                Spacer(modifier = Modifier.height(12.dp))
+                                LinearProgressIndicator(
+                                    progress = { dl.progress },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp)),
+                                    color = Accent,
+                                    trackColor = CardElevated
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    "${(dl.progress * 100).toInt()}% · ${dl.bytesDownloaded / (1024 * 1024)} MB / ${dl.totalBytes / (1024 * 1024)} MB",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MutedForeground
+                                )
+                            }
+
+                            if (downloadState is DownloadState.Failed) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text((downloadState as DownloadState.Failed).reason, style = MaterialTheme.typography.bodySmall, color = Crisis)
+                                Spacer(modifier = Modifier.height(6.dp))
+                                TextButton(
+                                    onClick = { viewModel.resetDownloadState() },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Dismiss", color = MutedForeground)
+                                }
+                            }
+
+                            if (downloadState is DownloadState.Corrupted) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text((downloadState as DownloadState.Corrupted).reason, style = MaterialTheme.typography.bodySmall, color = Crisis)
+                                Text("Any previous valid model was preserved.", style = MaterialTheme.typography.bodySmall, color = Accent)
+                                Spacer(modifier = Modifier.height(6.dp))
+                                TextButton(
+                                    onClick = { viewModel.resetDownloadState() },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Dismiss", color = MutedForeground)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Storage & Sideload Guide
+            item {
+                EchoNetCard(contentPadding = PaddingValues(16.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.Storage, contentDescription = null, tint = Signal, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text("Available App Storage: ", style = MaterialTheme.typography.bodyMedium, color = MutedForeground)
+                            Text("${availableStorageMb} MB", style = MaterialTheme.typography.bodyMedium, color = Foreground, fontWeight = FontWeight.Bold)
+                        }
+                        Text(
+                            "Expected binary: qwen3-0.6b-q4_k_m.gguf (~484 MB, Apache 2.0, 64-bit ARM/x86_64). Place on device storage and choose 'Import .gguf Model File'.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MutedForeground
+                        )
+                    }
+                }
+            }
+
+            // Approved Prototype Model Catalog
+            item {
+                Text("Approved Prototype Model", style = MaterialTheme.typography.titleMedium, color = Foreground)
+            }
+
+            items(availableModels) { manifest ->
+                val isInstalled = installedModel?.manifest?.modelId == manifest.modelId
+                val isRecommended = recommendedModel?.modelId == manifest.modelId
+
+                EchoNetCard(
+                    accentTint = if (isInstalled) Accent else null,
+                    contentPadding = PaddingValues(18.dp)
+                ) {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                manifest.displayName,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Foreground,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (isInstalled) {
+                                Badge(text = "INSTALLED", color = Accent)
+                            } else if (isRecommended) {
+                                Badge(text = "PROTOTYPE DEFAULT", color = Signal)
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(manifest.description, style = MaterialTheme.typography.bodySmall, color = MutedForeground)
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MetricChip("Params", manifest.parameterCount, Accent, Modifier.weight(1f))
+                            MetricChip("RAM Budget", "${manifest.ramRequirementMb} MB", Warning, Modifier.weight(1f))
+                            MetricChip("Est. Size", "${manifest.fileSizeBytes / (1024 * 1024)} MB", MutedForeground, Modifier.weight(1f))
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MetricChip("Runtime", manifest.inferenceBackend.name, Signal, Modifier.weight(1f))
+                            MetricChip("Context", "${manifest.contextWindow}", Signal, Modifier.weight(1f))
+                            MetricChip(
+                                "Mode",
+                                if (manifest.disasterModeOptimized) "Non-Thinking" else "Standard",
+                                if (manifest.disasterModeOptimized) Accent else MutedForeground,
+                                Modifier.weight(1f)
+                            )
+                        }
+
+                        if (manifest.fileSizeBytes / (1024 * 1024) > availableStorageMb) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text("Insufficient internal storage (~484 MB needed).", style = MaterialTheme.typography.bodySmall, color = Crisis)
+                        }
+                    }
+                }
+            }
+
+            item {
+                Spacer(modifier = Modifier.height(24.dp))
+            }
         }
     }
 }
 
 @Composable
 private fun MetricChip(label: String, value: String, color: Color, modifier: Modifier = Modifier) {
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = color.copy(alpha = 0.1f),
+    Box(
         modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(color.copy(alpha = 0.12f))
+            .border(1.dp, color.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
-        Column(modifier = Modifier.padding(10.dp)) {
+        Column {
             Text(label, style = MaterialTheme.typography.labelSmall, color = MutedForeground)
             Text(value, style = MaterialTheme.typography.labelMedium, color = color, fontWeight = FontWeight.Bold)
         }

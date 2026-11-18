@@ -12,5 +12,7 @@ data class MeshNode(
     val isGateway: Boolean,
     val lat: Double? = null,
     val lng: Double? = null,
-    val state: NodeState = NodeState.UNKNOWN
+    val state: NodeState = NodeState.UNKNOWN,
+    val capabilities: List<String> = emptyList(),
+    val isRescueTeam: Boolean = false
 )

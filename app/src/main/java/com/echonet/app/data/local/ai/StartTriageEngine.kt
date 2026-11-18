@@ -377,8 +377,8 @@ class StartTriageEngine @Inject constructor() {
 
         // 3. Respiratory rate indicators (>30 or <10)
         // Scoped regex extraction: isolates respiratory context without global heart rate suppression
-        val rrMatch = Regex("""\b(?:respiratory\s+rate|respiration\s+rate|breathing\s+rate|respirat\w*|resp\b|breaths?\b|rr\b)(?:[\s:]+(?:is|at|of|approx\w*|around|about))*[\s:]*[:=-]?[\s:]*\b(\d{1,2})\b(?:\s*(?:breaths?\s*(?:/|\s*per\s*)\s*min(?:ute)?|breaths\b|bpm\b|rpm\b|/min\b))?""").find(lower)
-            ?: Regex("""\b(\d{1,2})\s*(?:breaths?\s*(?:/|\s*per\s*|\s*a\s*)\s*min(?:ute)?|breaths\b|rpm\b)""").find(lower)
+        // Note: use [=:-] instead of [:=-] because Android ICU treats "[:...]" as a POSIX Unicode property.
+        val rrMatch = RR_PREFIX_REGEX.find(lower) ?: RR_SUFFIX_REGEX.find(lower)
 
         if (rrMatch != null) {
             val rate = rrMatch.groupValues[1].toIntOrNull()
@@ -467,5 +467,14 @@ class StartTriageEngine @Inject constructor() {
         }
 
         return null
+    }
+
+    companion object {
+        private val RR_PREFIX_REGEX = Regex(
+            """\b(?:respiratory\s+rate|respiration\s+rate|breathing\s+rate|respirat\w*|resp\b|breaths?\b|rr\b)(?:[\s:]+(?:is|at|of|approx\w*|around|about))*[\s:]*[=:-]?[\s:]*\b(\d{1,2})\b(?:\s*(?:breaths?\s*(?:/|\s*per\s*)\s*min(?:ute)?|breaths\b|bpm\b|rpm\b|/min\b))?"""
+        )
+        private val RR_SUFFIX_REGEX = Regex(
+            """\b(\d{1,2})\s*(?:breaths?\s*(?:/|\s*per\s*|\s*a\s*)\s*min(?:ute)?|breaths\b|rpm\b)"""
+        )
     }
 }

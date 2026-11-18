@@ -1,13 +1,15 @@
 package com.echonet.app.ui.screens.network
 
-import androidx.compose.foundation.background
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AccountTree
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Sensors
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -15,6 +17,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.echonet.app.data.model.NetworkMode
@@ -22,246 +26,312 @@ import com.echonet.app.data.model.NodeState
 import com.echonet.app.data.model.PacketStatus
 import com.echonet.app.data.model.Priority
 import com.echonet.app.data.model.TransportState
+import com.echonet.app.ui.components.Badge
 import com.echonet.app.ui.components.EchoNetCard
+import com.echonet.app.ui.components.EmptyState
+import com.echonet.app.ui.components.GlassyBackdrop
+import com.echonet.app.ui.components.GlassyPill
 import com.echonet.app.ui.components.MeshVisualization
 import com.echonet.app.ui.components.NodeCard
 import com.echonet.app.ui.components.SectionHeader
 import com.echonet.app.ui.components.StatCard
-import android.Manifest
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import com.echonet.app.ui.theme.*
 
 @Composable
-fun NetworkScreen(viewModel: NetworkViewModel = hiltViewModel()) {
+fun NetworkScreen(
+    onNavigateToChat: (String) -> Unit = {},
+    viewModel: NetworkViewModel = hiltViewModel()
+) {
     val state by viewModel.state.collectAsState()
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
-        val granted = permissions.values.any { it }
-        if (granted) {
+        if (permissions.values.any { it }) {
             viewModel.scanForNodes()
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+    GlassyBackdrop(
+        isCrisis = state.mode == NetworkMode.CRISIS,
+        isRescueVerified = state.isRescueTeam
     ) {
-        // Header
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Network", style = MaterialTheme.typography.headlineLarge, color = Foreground)
-                TextButton(onClick = {
-                    if (state.isScanning) {
-                        viewModel.stopScanning()
-                    } else {
-                        val permissionsToRequest = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES, Manifest.permission.ACCESS_FINE_LOCATION)
-                        } else {
-                            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
-                        }
-                        permissionLauncher.launch(permissionsToRequest)
-                    }
-                }) {
-                    Text(if (state.isScanning) "Scanning..." else "Scan", color = Accent)
-                }
-            }
-        }
-
-        // Truthful Connection and Transport Status
-        item {
-            val connectedNode = state.nodes.firstOrNull { it.state == NodeState.CONNECTED }
-            val wifiStatus = if (connectedNode != null) "CONNECTED" else "IDLE"
-            val transportStatus = state.transportState.name
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(CardElevated)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Wi-Fi Direct: $wifiStatus",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (connectedNode != null) Signal else MutedForeground
-                )
-                Text(
-                    text = "Transport: $transportStatus",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (state.transportState == TransportState.READY) Signal else MutedForeground
-                )
-            }
-        }
-
-        // Mesh Topology
-        item {
-            EchoNetCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Header
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (state.mode == NetworkMode.CRISIS) {
-                        MeshVisualization(
-                            nodes = state.nodes,
-                            modifier = Modifier.fillMaxWidth().aspectRatio(1f)
+                    Column {
+                        Text(
+                            text = "Mesh Network",
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = Foreground
                         )
-                    } else {
-                        Box(
-                            modifier = Modifier.fillMaxWidth().height(200.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("Activate Crisis Mode to enable mesh networking", color = MutedForeground)
-                        }
+                        Text(
+                            text = "ECHO-NET BLE + Wi-Fi Direct Filter",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MutedForeground
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            if (state.isScanning) {
+                                viewModel.stopScanning()
+                            } else {
+                                val perms = buildList {
+                                    add(Manifest.permission.ACCESS_FINE_LOCATION)
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        add(Manifest.permission.NEARBY_WIFI_DEVICES)
+                                    }
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                        add(Manifest.permission.BLUETOOTH_SCAN)
+                                        add(Manifest.permission.BLUETOOTH_CONNECT)
+                                        add(Manifest.permission.BLUETOOTH_ADVERTISE)
+                                    }
+                                }
+                                permissionLauncher.launch(perms.toTypedArray())
+                            }
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("network_scan_button"),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (state.isScanning) Signal.copy(alpha = 0.25f) else Accent.copy(alpha = 0.22f),
+                            contentColor = if (state.isScanning) Signal else Accent
+                        )
+                    ) {
+                        Icon(
+                            imageVector = if (state.isScanning) Icons.Outlined.Radar else Icons.Outlined.Sensors,
+                            contentDescription = if (state.isScanning) "Stop scanning" else "Scan for peers",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (state.isScanning) "Scanning" else "Scan")
                     }
                 }
             }
-        }
 
-        // Metrics Row
-        item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatCard(
-                    icon = Icons.Outlined.Sensors,
-                    value = state.nodes.size.toString(),
-                    label = "Nodes",
-                    color = Accent,
-                    modifier = Modifier.weight(1f)
-                )
-                StatCard(
-                    icon = Icons.Outlined.AccountTree,
-                    value = state.activeHops.toString(),
-                    label = "Hops",
-                    color = Signal,
-                    modifier = Modifier.weight(1f)
-                )
-                StatCard(
-                    icon = Icons.Outlined.CheckCircle,
-                    value = state.packetDeliveryRatio?.let { "${it.toInt()}%" } ?: "--",
-                    label = "PDR",
-                    color = Accent,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-
-        // All Nodes
-        item {
-            SectionHeader(title = "All Nodes")
-        }
-        
-        if (state.isScanning && state.nodes.isEmpty()) {
-            items(3) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(84.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .shimmer()
-                )
-            }
-        } else if (state.nodes.isEmpty()) {
+            // Radio & Transport Telemetry Pill Bar
             item {
-                Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                    Text("No nodes found", color = MutedForeground)
-                }
-            }
-        } else {
-            items(state.nodes.size) { index ->
-                val node = state.nodes[index]
-                NodeCard(
-                    node = node,
-                    onConnectClick = { viewModel.connectToPeer(node.id) },
-                    onDisconnectClick = { viewModel.disconnectPeer() }
-                )
-            }
-        }
-
-        // DTN Queue
-        item {
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("DTN Packet Queue", style = MaterialTheme.typography.titleMedium, color = Foreground)
-                TextButton(onClick = { viewModel.clearQueue() }) {
-                    Text("Clear", color = MutedForeground)
-                }
-            }
-        }
-        
-        if (state.dtnQueue.isEmpty()) {
-            item {
-                Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                    Text("Queue empty", color = MutedForeground)
-                }
-            }
-        } else {
-            items(state.dtnQueue.size) { index ->
-                val packet = state.dtnQueue[index]
+                val connectedNode = state.nodes.firstOrNull { it.state == NodeState.CONNECTED }
                 EchoNetCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
-                        modifier = Modifier.padding(16.dp).fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            // Priority Tag
-                            val priorityColor = when(packet.priority) {
-                                Priority.CRITICAL_SOS, Priority.SOS -> Crisis
-                                Priority.MEDICAL, Priority.HELP -> Warning
-                                Priority.INFORMATION -> Signal
-                                Priority.NORMAL -> MutedForeground
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = priorityColor.copy(alpha = 0.2f),
-                            ) {
-                                Text(
-                                    text = "P${packet.priority.value}",
-                                    color = priorityColor,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text("To: ${packet.destination}", style = MaterialTheme.typography.bodyMedium, color = Foreground)
-                                Text("${packet.priority.label} • retries: ${packet.retries}", style = MaterialTheme.typography.bodySmall, color = MutedForeground)
-                            }
-                        }
-                        
-                        // Status Chip
-                        val statusColor = when (packet.status) {
-                            PacketStatus.DELIVERED, PacketStatus.ACKNOWLEDGED -> Accent
-                            PacketStatus.FORWARDING, PacketStatus.RETRYING, PacketStatus.RELAYED -> Signal
-                            PacketStatus.FAILED, PacketStatus.EXPIRED, PacketStatus.CANCELLED -> Crisis
-                            PacketStatus.QUEUED, PacketStatus.STORED, PacketStatus.CREATION -> Warning
-                            PacketStatus.UNKNOWN -> MutedForeground
-                            else -> MutedForeground
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = statusColor.copy(alpha = 0.2f),
-                        ) {
-                            Text(
-                                text = packet.status.name,
-                                color = statusColor,
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        GlassyPill(
+                            text = if (state.isBleScanning) "BLE 0xEC00 ON" else "BLE IDLE",
+                            accentColor = if (state.isBleScanning) Accent else MutedForeground,
+                            icon = Icons.Outlined.BluetoothSearching,
+                            modifier = Modifier.weight(1f)
+                        )
+                        GlassyPill(
+                            text = if (connectedNode != null) "P2P LINKED" else "P2P ${state.transportState.name}",
+                            accentColor = if (connectedNode != null || state.transportState == TransportState.READY) Signal else MutedForeground,
+                            icon = Icons.Outlined.Wifi,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // Mesh Topology Card
+            item {
+                EchoNetCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        if (state.mode == NetworkMode.CRISIS || state.nodes.isNotEmpty()) {
+                            MeshVisualization(
+                                nodes = state.nodes,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(1.1f)
                             )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(170.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Hub,
+                                        contentDescription = null,
+                                        tint = Accent.copy(alpha = 0.7f),
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                    Text(
+                                        text = "Tap Scan to discover nearby ECHO-NET phones",
+                                        color = MutedForeground,
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Metrics Row
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    StatCard(
+                        icon = Icons.Outlined.Sensors,
+                        value = state.nodes.size.toString(),
+                        label = "ECHO Peers",
+                        color = Accent,
+                        modifier = Modifier.weight(1f)
+                    )
+                    StatCard(
+                        icon = Icons.Outlined.AccountTree,
+                        value = state.activeHops.toString(),
+                        label = "Hops",
+                        color = Signal,
+                        modifier = Modifier.weight(1f)
+                    )
+                    StatCard(
+                        icon = Icons.Outlined.Queue,
+                        value = state.dtnQueue.size.toString(),
+                        label = "DTN Queue",
+                        color = if (state.dtnQueue.isNotEmpty()) Warning else MutedForeground,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // Discovered / Connected ECHO-NET Peers
+            item {
+                SectionHeader(title = "Verified ECHO-NET Peers")
+            }
+
+            if (state.isScanning && state.nodes.isEmpty()) {
+                items(2) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(84.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .shimmer()
+                    )
+                }
+            } else if (state.nodes.isEmpty()) {
+                item {
+                    EmptyState(
+                        icon = Icons.Outlined.Devices,
+                        message = "No ECHO-NET devices nearby yet. Start Scan on two devices to filter out non-ECHO-NET hardware."
+                    )
+                }
+            } else {
+                items(state.nodes, key = { it.id }) { node ->
+                    NodeCard(
+                        node = node,
+                        isRescueTeam = node.isRescueTeam,
+                        onConnectClick = { viewModel.connectToPeer(node.id) },
+                        onDisconnectClick = { viewModel.disconnectPeer() },
+                        onMessageClick = {
+                            viewModel.openPeerChat(node.id, node.name, onNavigateToChat)
+                        }
+                    )
+                }
+            }
+
+            // DTN Queue
+            item {
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "DTN Store-Carry-Forward Queue",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Foreground
+                    )
+                    TextButton(
+                        onClick = { viewModel.clearQueue() },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("clear_dtn_queue_button")
+                    ) {
+                        Text("Clear", color = MutedForeground)
+                    }
+                }
+            }
+
+            if (state.dtnQueue.isEmpty()) {
+                item {
+                    EmptyState(
+                        icon = Icons.Outlined.Outbox,
+                        message = "DTN packet queue is empty"
+                    )
+                }
+            } else {
+                items(state.dtnQueue, key = { it.packetId }) { packet ->
+                    val priorityColor = when (packet.priority) {
+                        Priority.CRITICAL_SOS, Priority.SOS -> Crisis
+                        Priority.MEDICAL, Priority.HELP -> Warning
+                        Priority.INFORMATION -> Signal
+                        Priority.NORMAL -> MutedForeground
+                    }
+                    val statusColor = when (packet.status) {
+                        PacketStatus.DELIVERED, PacketStatus.ACKNOWLEDGED -> Accent
+                        PacketStatus.FORWARDING, PacketStatus.RETRYING, PacketStatus.RELAYED -> Signal
+                        PacketStatus.FAILED, PacketStatus.EXPIRED, PacketStatus.CANCELLED -> Crisis
+                        PacketStatus.QUEUED, PacketStatus.STORED, PacketStatus.CREATION -> Warning
+                        else -> MutedForeground
+                    }
+                    EchoNetCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .padding(14.dp)
+                                .fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Badge(text = "P${packet.priority.value}", color = priorityColor)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text(
+                                        text = "${packet.messageType} -> ${packet.destinationNodeId.take(12)}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = Foreground,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = "Hop ${packet.hopCount}/${packet.maxHopCount} • ${packet.priority.label}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MutedForeground
+                                    )
+                                }
+                            }
+                            Badge(text = packet.status.name, color = statusColor)
                         }
                     }
                 }

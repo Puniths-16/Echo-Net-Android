@@ -7,51 +7,56 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.echonet.app.data.local.db.entity.MessageEntity
+import com.echonet.app.data.local.sensors.LocationManager
 import com.echonet.app.data.model.Message
 import com.echonet.app.data.model.MessageThread
 import com.echonet.app.data.model.MessageType
-import com.echonet.app.data.model.MessageStatus
 import com.echonet.app.data.repository.MessagesRepository
+import com.echonet.app.data.repository.NetworkRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
-import javax.inject.Inject
-
-import com.echonet.app.data.local.sensors.LocationManager
 import java.util.Locale
+import javax.inject.Inject
 
 @HiltViewModel
 class ChatViewModel @Inject constructor(
     private val messagesRepository: MessagesRepository,
+    private val networkRepository: NetworkRepository,
     private val locationManager: LocationManager,
     savedStateHandle: SavedStateHandle
 ) : ViewModel() {
-    private val threadId: String = checkNotNull(savedStateHandle["threadId"])
+    val threadId: String = checkNotNull(savedStateHandle["threadId"])
 
     var currentDeviceId: String by mutableStateOf("local-node")
         private set
 
-    private val _thread = MutableStateFlow<MessageThread?>(null)
-    val thread: StateFlow<MessageThread?> = _thread.asStateFlow()
+    val thread: StateFlow<MessageThread?> = messagesRepository.threadFlow(threadId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    // BUG FIX: Read messages directly from Room via messagesFlow() instead of
-    // the unpopulated state map. This is why messages weren't rendering in ChatScreen.
     val messages: Flow<List<Message>> = messagesRepository.messagesFlow(threadId)
         .map { entities -> entities.map { it.toMessage() } }
+
+    val isCrisisMode: StateFlow<Boolean> = networkRepository.state
+        .map { it.mode == com.echonet.app.data.model.NetworkMode.CRISIS }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val isRescueTeam: StateFlow<Boolean> = networkRepository.state
+        .map { it.isRescueTeam }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    private val _isFetchingLocation = MutableStateFlow(false)
+    val isFetchingLocation: StateFlow<Boolean> = _isFetchingLocation.asStateFlow()
 
     init {
         viewModelScope.launch {
             currentDeviceId = messagesRepository.getCurrentDeviceId()
-            _thread.value = messagesRepository.getThread(threadId)
         }
     }
 
     fun sendMessage(content: String, type: MessageType = MessageType.TEXT) {
         messagesRepository.sendMessage(threadId, content, type)
     }
-
-    private val _isFetchingLocation = MutableStateFlow(false)
-    val isFetchingLocation: StateFlow<Boolean> = _isFetchingLocation.asStateFlow()
 
     fun sendLocation() {
         if (_isFetchingLocation.value) return
@@ -60,13 +65,19 @@ class ChatViewModel @Inject constructor(
             try {
                 val loc = locationManager.getLastKnownLocation()
                 if (loc != null) {
-                    val content = String.format(Locale.US, "%.4f°N, %.4f°W", loc.latitude, Math.abs(loc.longitude))
+                    val content = String.format(
+                        Locale.US,
+                        "%.5f, %.5f (±%.0fm)",
+                        loc.latitude,
+                        loc.longitude,
+                        loc.accuracy
+                    )
                     sendMessage(content, MessageType.LOCATION)
                 } else {
-                    sendMessage("Location unavailable", MessageType.LOCATION)
+                    sendMessage("Location fix unavailable", MessageType.LOCATION)
                 }
-            } catch (e: SecurityException) {
-                sendMessage("Location permission denied", MessageType.LOCATION)
+            } catch (_: SecurityException) {
+                sendMessage("Location permission required", MessageType.LOCATION)
             } finally {
                 _isFetchingLocation.value = false
             }
@@ -78,7 +89,6 @@ class ChatViewModel @Inject constructor(
     }
 }
 
-// Extension: convert Room entity to domain model
 private fun MessageEntity.toMessage() = Message(
     id = id,
     threadId = threadId,

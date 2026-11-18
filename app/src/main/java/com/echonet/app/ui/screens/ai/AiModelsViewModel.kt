@@ -1,6 +1,7 @@
 package com.echonet.app.ui.screens.ai
 
 import android.app.Application
+import android.net.Uri
 import android.os.StatFs
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -84,22 +85,52 @@ class AiModelsViewModel @Inject constructor(
 
     private fun performInstall(manifest: ModelManifest) {
         viewModelScope.launch {
-            // Run the download/install pipeline
             modelRepository.installModel(manifest)
             updateStorageInfo()
-
-            // IMMEDIATELY activate the model in the runtime — no restart needed
             if (modelRepository.downloadState.value is DownloadState.Completed) {
                 runtimeManager.activateAfterInstall()
             }
         }
     }
 
+    /**
+     * Imports a user-selected GGUF model binary via Storage Access Framework (SAF)
+     * and activates it immediately in llama.cpp without app restart.
+     */
+    fun importModelFromUri(uri: Uri) {
+        viewModelScope.launch {
+            if (installedModel.value != null) {
+                runtimeManager.deactivateAfterDelete()
+            }
+            val result = modelRepository.importModelFromUri(uri)
+            updateStorageInfo()
+            if (result.isSuccess) {
+                runtimeManager.activateAfterInstall()
+            }
+        }
+    }
+
+    fun scanSideloadedModels() {
+        viewModelScope.launch {
+            val found = modelRepository.scanSideloadedModel()
+            updateStorageInfo()
+            if (found != null) {
+                runtimeManager.activateAfterInstall()
+            } else {
+                modelRepository.downloadState.value = DownloadState.Failed(
+                    "No valid Qwen3-0.6B GGUF file found in /sdcard/Download/ or app models directory. Use 'Import .gguf Model File' instead."
+                )
+            }
+        }
+    }
+
+    fun retryRuntimeActivation() {
+        runtimeManager.activateAfterInstall()
+    }
+
     fun deleteModel(modelId: String) {
         viewModelScope.launch {
-            // Unload from runtime FIRST
             runtimeManager.deactivateAfterDelete()
-            // Then delete from storage
             modelRepository.deleteModel(modelId)
             updateStorageInfo()
         }

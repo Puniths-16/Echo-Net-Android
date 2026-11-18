@@ -10,12 +10,16 @@ import android.content.pm.PackageManager
 import android.net.NetworkInfo
 import android.net.wifi.WpsInfo
 import android.net.wifi.p2p.*
+import android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceInfo
+import android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceRequest
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.echonet.app.data.local.db.dao.MeshNodeDao
 import com.echonet.app.data.local.db.dao.ResearchLogDao
 import com.echonet.app.data.local.db.entity.MeshNodeEntity
 import com.echonet.app.data.local.db.entity.ResearchLogEntity
+import com.echonet.app.data.local.identity.IdentityManager
+import com.echonet.app.data.local.identity.ResponderAuthManager
 import com.echonet.app.data.model.NodeRole
 import com.echonet.app.data.model.NodeState
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -26,20 +30,34 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Manages real Wi-Fi Direct (P2P) peer discovery and connection establishment.
- * Connects to discovered peers, tracks group formation and owner information,
- * updates peer NodeState to CONNECTING/CONNECTED truthfully, and logs telemetry.
+ * Metadata extracted from a peer's ECHO-NET Wi-Fi Direct DNS-SD service record.
+ */
+data class VerifiedEchoNetPeerMeta(
+    val nodeId: String? = null,
+    val shortId: String? = null,
+    val displayName: String? = null,
+    val isRescueTeam: Boolean = false
+)
+
+/**
+ * Manages real Wi-Fi Direct (P2P) peer discovery, DNS-SD `_echonet._tcp` filtering,
+ * and connection establishment.
+ * Only verified ECHO-NET peers (matching `_echonet._tcp` DNS-SD, registered cryptographic identity,
+ * or active session) are persisted into `mesh_nodes`.
  */
 @Singleton
 class WifiDirectDiscoveryManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val meshNodeDao: MeshNodeDao,
     private val researchLogDao: ResearchLogDao,
-    private val wifiDirectTransportManager: WifiDirectTransportManager
+    private val wifiDirectTransportManager: WifiDirectTransportManager,
+    private val identityManager: IdentityManager? = null,
+    private val responderAuthManager: ResponderAuthManager? = null
 ) {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
@@ -56,47 +74,94 @@ class WifiDirectDiscoveryManager @Inject constructor(
     val connectedInfo: StateFlow<WifiP2pInfo?> = _connectedInfo.asStateFlow()
 
     private var connectingPeerAddress: String? = null
-    val connectedPeerAddresses = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    val addressToNodeIdMap = java.util.concurrent.ConcurrentHashMap<String, String>()
+    val connectedPeerAddresses = ConcurrentHashMap.newKeySet<String>()
+    val addressToNodeIdMap = ConcurrentHashMap<String, String>()
+    private val nodeIdToP2pAddress = ConcurrentHashMap<String, String>()
+    private val verifiedP2pPeers = ConcurrentHashMap<String, VerifiedEchoNetPeerMeta>()
+
+    private var localServiceInfo: WifiP2pDnsSdServiceInfo? = null
+    private var serviceRequest: WifiP2pDnsSdServiceRequest? = null
 
     /**
      * Records a mapping between hardware deviceAddress (MAC) and cryptographic echoNetNodeId (UUID).
-     * Reconciles existing mesh_nodes rows: if a row keyed by deviceAddress exists, its state
-     * and attributes are migrated to the nodeId row, and the orphaned deviceAddress row is removed.
+     * Also reconciles any temporary BLE shortId row and removes orphaned hardware-MAC rows.
      */
-    suspend fun recordPeerNodeId(deviceAddress: String, nodeId: String) {
+    suspend fun recordPeerNodeId(
+        deviceAddress: String,
+        nodeId: String,
+        shortId: String? = null,
+        isRescueTeam: Boolean = false,
+        displayName: String? = null
+    ) {
         if (deviceAddress.isBlank() || nodeId.isBlank()) return
         addressToNodeIdMap[deviceAddress] = nodeId
-        if (deviceAddress != nodeId) {
-            val oldNode = meshNodeDao.getById(deviceAddress)
-            if (oldNode != null) {
-                meshNodeDao.deleteById(deviceAddress)
-                val existingTarget = meshNodeDao.getById(nodeId)
-                val reconciled = existingTarget?.copy(
-                    name = if (existingTarget.name.startsWith("Peer-") && !oldNode.name.startsWith("Peer-")) {
-                        oldNode.name
-                    } else if (existingTarget.name.startsWith("Peer-")) {
-                        oldNode.name
-                    } else {
-                        existingTarget.name
-                    },
-                    lastSeen = maxOf(existingTarget.lastSeen, oldNode.lastSeen),
-                    state = if (oldNode.state == NodeState.CONNECTED || oldNode.state == NodeState.CONNECTING) {
-                        oldNode.state
-                    } else {
-                        existingTarget.state
-                    },
-                    role = if (oldNode.role != NodeRole.ENDPOINT) oldNode.role else existingTarget.role,
-                    isGateway = existingTarget.isGateway || oldNode.isGateway,
-                    capabilities = (existingTarget.capabilities + oldNode.capabilities).distinct()
-                ) ?: oldNode.copy(id = nodeId)
-                meshNodeDao.upsert(reconciled)
+        nodeIdToP2pAddress[nodeId] = deviceAddress
 
+        val prevMeta = verifiedP2pPeers[deviceAddress]
+        verifiedP2pPeers[deviceAddress] = VerifiedEchoNetPeerMeta(
+            nodeId = nodeId,
+            shortId = shortId ?: prevMeta?.shortId,
+            displayName = displayName ?: prevMeta?.displayName,
+            isRescueTeam = isRescueTeam || (prevMeta?.isRescueTeam == true)
+        )
+
+        val candidatesToMerge = listOfNotNull(
+            deviceAddress.takeIf { it != nodeId },
+            shortId?.takeIf { it.isNotBlank() && it != nodeId && it != deviceAddress }
+        )
+
+        var mergedFromRow: MeshNodeEntity? = null
+        for (orphanId in candidatesToMerge) {
+            val oldRow = meshNodeDao.getById(orphanId)
+            if (oldRow != null) {
+                if (mergedFromRow == null) {
+                    mergedFromRow = oldRow
+                } else {
+                    mergedFromRow = mergedFromRow.copy(
+                        lastSeen = maxOf(mergedFromRow.lastSeen, oldRow.lastSeen),
+                        signalStrength = if (oldRow.signalStrength != 0) oldRow.signalStrength else mergedFromRow.signalStrength,
+                        capabilities = (mergedFromRow.capabilities + oldRow.capabilities).distinct()
+                    )
+                }
+                meshNodeDao.deleteById(orphanId)
+            }
+        }
+
+        val existingTarget = meshNodeDao.getById(nodeId)
+        val extraCaps = buildList {
+            add("WIFI_DIRECT")
+            if (isRescueTeam) add("RESCUE_TEAM")
+        }
+
+        if (mergedFromRow != null || existingTarget != null) {
+            val base = existingTarget ?: mergedFromRow!!.copy(id = nodeId)
+            val resolvedName = displayName?.takeIf { it.isNotBlank() }
+                ?: existingTarget?.name?.takeIf { !it.startsWith("Peer-") && !it.startsWith("ECHO-") }
+                ?: mergedFromRow?.name?.takeIf { !it.startsWith("Peer-") && !it.startsWith("ECHO-") }
+                ?: base.name
+
+            val reconciled = base.copy(
+                id = nodeId,
+                name = resolvedName,
+                lastSeen = maxOf(base.lastSeen, mergedFromRow?.lastSeen ?: 0L),
+                signalStrength = if (base.signalStrength != 0) base.signalStrength else (mergedFromRow?.signalStrength ?: 0),
+                state = when {
+                    mergedFromRow?.state == NodeState.CONNECTED || base.state == NodeState.CONNECTED -> NodeState.CONNECTED
+                    mergedFromRow?.state == NodeState.CONNECTING || base.state == NodeState.CONNECTING -> NodeState.CONNECTING
+                    else -> base.state
+                },
+                role = if (mergedFromRow != null && mergedFromRow.role != NodeRole.ENDPOINT) mergedFromRow.role else base.role,
+                isGateway = base.isGateway || (mergedFromRow?.isGateway == true),
+                capabilities = (base.capabilities + (mergedFromRow?.capabilities ?: emptyList()) + extraCaps).distinct()
+            )
+            meshNodeDao.upsert(reconciled)
+
+            if (mergedFromRow != null) {
                 researchLogDao.insert(
                     ResearchLogEntity(
                         eventType = "NODE_RECONCILED",
                         nodeId = nodeId,
-                        details = "Reconciled peer hardware MAC $deviceAddress to node ID $nodeId; cleaned up orphan row"
+                        details = "Reconciled peer address $deviceAddress / shortId=$shortId to node ID $nodeId"
                     )
                 )
             }
@@ -105,12 +170,16 @@ class WifiDirectDiscoveryManager @Inject constructor(
 
     fun registerNodeIdMapping(deviceAddress: String, nodeId: String) {
         addressToNodeIdMap[deviceAddress] = nodeId
+        nodeIdToP2pAddress[nodeId] = deviceAddress
         scope.launch {
             recordPeerNodeId(deviceAddress, nodeId)
         }
     }
 
     fun getNodeIdForAddress(deviceAddress: String): String? = addressToNodeIdMap[deviceAddress]
+
+    fun getAddressForNodeId(nodeId: String): String? =
+        nodeIdToP2pAddress[nodeId] ?: addressToNodeIdMap.entries.firstOrNull { it.value == nodeId }?.key
 
     private var isReceiverRegistered = false
 
@@ -170,6 +239,25 @@ class WifiDirectDiscoveryManager @Inject constructor(
         }
 
         registerReceiver()
+        registerEchoNetDnsSdService()
+        setupDnsSdServiceDiscovery()
+
+        p2pManager?.discoverServices(channel, object : WifiP2pManager.ActionListener {
+            override fun onSuccess() {
+                // DNS-SD service discovery active alongside peer discovery
+            }
+
+            override fun onFailure(reason: Int) {
+                scope.launch {
+                    researchLogDao.insert(
+                        ResearchLogEntity(
+                            eventType = "DNSSD_DISCOVERY_WARNING",
+                            details = "discoverServices returned reason=$reason; peer discovery remains active"
+                        )
+                    )
+                }
+            }
+        })
 
         p2pManager?.discoverPeers(channel, object : WifiP2pManager.ActionListener {
             override fun onSuccess() {
@@ -178,7 +266,7 @@ class WifiDirectDiscoveryManager @Inject constructor(
                     researchLogDao.insert(
                         ResearchLogEntity(
                             eventType = "DISCOVERY_STARTED",
-                            details = "Wi-Fi Direct peer discovery initiated successfully"
+                            details = "Wi-Fi Direct ECHO-NET filtered discovery initiated"
                         )
                     )
                 }
@@ -204,9 +292,153 @@ class WifiDirectDiscoveryManager @Inject constructor(
     }
 
     @SuppressLint("MissingPermission")
+    fun refreshLocalServiceRegistration() {
+        if (!isSupported || !hasDiscoveryPermission()) return
+        registerEchoNetDnsSdService()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun registerEchoNetDnsSdService() {
+        val manager = p2pManager ?: return
+        val ch = channel ?: return
+
+        scope.launch {
+            val localId = identityManager?.getDeviceId() ?: ""
+            val shortId = identityManager?.getShortId() ?: ""
+            val nodeName = identityManager?.getNodeName()?.take(24) ?: "ECHO-NODE"
+            val isRescue = responderAuthManager?.isVerifiedRescueTeam() == true
+
+            val txtRecord = mutableMapOf(
+                "app" to "echonet",
+                "v" to "1",
+                "nid" to localId,
+                "sid" to shortId,
+                "name" to nodeName,
+                "rescue" to if (isRescue) "1" else "0"
+            )
+
+            val newServiceInfo = WifiP2pDnsSdServiceInfo.newInstance(
+                SERVICE_INSTANCE,
+                SERVICE_TYPE,
+                txtRecord
+            )
+
+            localServiceInfo?.let { existing ->
+                try {
+                    manager.removeLocalService(ch, existing, null)
+                } catch (_: Exception) {}
+            }
+            localServiceInfo = newServiceInfo
+
+            manager.addLocalService(ch, newServiceInfo, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {
+                    scope.launch {
+                        researchLogDao.insert(
+                            ResearchLogEntity(
+                                eventType = "DNSSD_SERVICE_REGISTERED",
+                                nodeId = localId,
+                                details = "Registered _echonet._tcp DNS-SD record rescue=$isRescue"
+                            )
+                        )
+                    }
+                }
+
+                override fun onFailure(reason: Int) {
+                    scope.launch {
+                        researchLogDao.insert(
+                            ResearchLogEntity(
+                                eventType = "DNSSD_SERVICE_FAILED",
+                                details = "addLocalService failed reason=$reason"
+                            )
+                        )
+                    }
+                }
+            })
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun setupDnsSdServiceDiscovery() {
+        val manager = p2pManager ?: return
+        val ch = channel ?: return
+
+        val txtListener = WifiP2pManager.DnsSdTxtRecordListener { fullDomain, txtRecord, srcDevice ->
+            val addr = srcDevice?.deviceAddress ?: return@DnsSdTxtRecordListener
+            val isEchoDomain = fullDomain.contains(SERVICE_TYPE, ignoreCase = true) ||
+                fullDomain.contains(SERVICE_INSTANCE, ignoreCase = true)
+            val isEchoApp = txtRecord["app"].equals("echonet", ignoreCase = true)
+            if (!isEchoDomain && !isEchoApp) return@DnsSdTxtRecordListener
+
+            val nid = txtRecord["nid"]?.takeIf { it.isNotBlank() && it != "unknown" }
+            val sid = txtRecord["sid"]?.takeIf { it.isNotBlank() }
+            val advertisedName = txtRecord["name"]?.takeIf { it.isNotBlank() }
+                ?: srcDevice.deviceName?.takeIf { it.isNotBlank() }
+            val isRescue = txtRecord["rescue"] == "1"
+
+            verifiedP2pPeers[addr] = VerifiedEchoNetPeerMeta(
+                nodeId = nid,
+                shortId = sid,
+                displayName = advertisedName,
+                isRescueTeam = isRescue
+            )
+
+            scope.launch {
+                if (nid != null) {
+                    recordPeerNodeId(
+                        deviceAddress = addr,
+                        nodeId = nid,
+                        shortId = sid,
+                        isRescueTeam = isRescue,
+                        displayName = advertisedName
+                    )
+                } else {
+                    val existing = meshNodeDao.getById(addr)
+                    val updated = buildOrUpdateMeshNode(
+                        existing = existing,
+                        deviceAddress = addr,
+                        deviceName = advertisedName,
+                        deviceStatus = srcDevice.status,
+                        timestamp = System.currentTimeMillis(),
+                        echoNetNodeId = null,
+                        isRescueTeam = isRescue
+                    )
+                    meshNodeDao.upsert(updated)
+                }
+            }
+        }
+
+        val servListener = WifiP2pManager.DnsSdServiceResponseListener { instanceName, registrationType, srcDevice ->
+            val addr = srcDevice?.deviceAddress ?: return@DnsSdServiceResponseListener
+            if (registrationType.contains(SERVICE_TYPE, ignoreCase = true) ||
+                instanceName.equals(SERVICE_INSTANCE, ignoreCase = true)
+            ) {
+                verifiedP2pPeers.putIfAbsent(
+                    addr,
+                    VerifiedEchoNetPeerMeta(displayName = srcDevice.deviceName)
+                )
+            }
+        }
+
+        manager.setDnsSdResponseListeners(ch, servListener, txtListener)
+
+        serviceRequest?.let { existingReq ->
+            try {
+                manager.removeServiceRequest(ch, existingReq, null)
+            } catch (_: Exception) {}
+        }
+        val req = WifiP2pDnsSdServiceRequest.newInstance()
+        serviceRequest = req
+        manager.addServiceRequest(ch, req, null)
+    }
+
+    @SuppressLint("MissingPermission")
     fun stopDiscovery() {
         if (isSupported && hasDiscoveryPermission()) {
             p2pManager?.stopPeerDiscovery(channel, null)
+            serviceRequest?.let { req ->
+                try { p2pManager?.removeServiceRequest(channel, req, null) } catch (_: Exception) {}
+                serviceRequest = null
+            }
         }
         if (connectedPeerAddresses.isEmpty() && connectingPeerAddress == null) {
             unregisterReceiver()
@@ -234,15 +466,39 @@ class WifiDirectDiscoveryManager @Inject constructor(
         }
     }
 
+    /**
+     * Filters discovered Wi-Fi P2P devices so only ECHO-NET peers verified via
+     * DNS-SD (`_echonet._tcp`), existing cryptographic ID mapping, or active connection are recorded.
+     */
     suspend fun handleDiscoveredDevices(devices: Collection<WifiP2pDevice>) {
         val now = System.currentTimeMillis()
         for (device in devices) {
             val peerAddress = device.deviceAddress
             if (peerAddress.isNullOrBlank()) continue
 
-            val mappedNodeId = addressToNodeIdMap[peerAddress]
+            val dnsMeta = verifiedP2pPeers[peerAddress]
+            val mappedNodeId = addressToNodeIdMap[peerAddress] ?: dnsMeta?.nodeId
+            val isActiveOrMapped = mappedNodeId != null ||
+                dnsMeta != null ||
+                connectedPeerAddresses.contains(peerAddress) ||
+                peerAddress == connectingPeerAddress
+
+            if (!isActiveOrMapped) {
+                researchLogDao.insert(
+                    ResearchLogEntity(
+                        eventType = "NON_ECHONET_PEER_FILTERED",
+                        nodeId = peerAddress,
+                        details = "Ignored unverified non-ECHO-NET Wi-Fi Direct peer $peerAddress (${device.deviceName})"
+                    )
+                )
+                continue
+            }
+
+            if (mappedNodeId != null) {
+                nodeIdToP2pAddress[mappedNodeId] = peerAddress
+            }
+
             val existing = mappedNodeId?.let { meshNodeDao.getById(it) } ?: meshNodeDao.getById(peerAddress)
-            // Preserve CONNECTING or CONNECTED state if currently interacting with this peer
             val effectiveStatus = if (connectedPeerAddresses.contains(peerAddress)) {
                 WifiP2pDevice.CONNECTED
             } else if (peerAddress == connectingPeerAddress) {
@@ -254,17 +510,22 @@ class WifiDirectDiscoveryManager @Inject constructor(
             val updated = buildOrUpdateMeshNode(
                 existing = existing,
                 deviceAddress = peerAddress,
-                deviceName = device.deviceName,
+                deviceName = dnsMeta?.displayName ?: device.deviceName,
                 deviceStatus = effectiveStatus,
                 timestamp = now,
-                echoNetNodeId = mappedNodeId
+                echoNetNodeId = mappedNodeId,
+                isRescueTeam = dnsMeta?.isRescueTeam == true
             )
 
             meshNodeDao.upsert(updated)
 
-            // Clean up obsolete MAC-keyed row if mapped node ID is active
             if (mappedNodeId != null && mappedNodeId != peerAddress) {
                 meshNodeDao.deleteById(peerAddress)
+            }
+            dnsMeta?.shortId?.let { sid ->
+                if (sid != updated.id) {
+                    meshNodeDao.deleteById(sid)
+                }
             }
 
             researchLogDao.insert(
@@ -272,61 +533,68 @@ class WifiDirectDiscoveryManager @Inject constructor(
                     eventType = "DISCOVERY",
                     timestamp = now,
                     nodeId = updated.id,
-                    details = "Discovered peer address=$peerAddress nodeId=${updated.id} name=${updated.name} status=${device.status} state=${updated.state.name}"
+                    details = "Verified ECHO-NET peer address=$peerAddress nodeId=${updated.id} name=${updated.name} rescue=${dnsMeta?.isRescueTeam == true} state=${updated.state.name}"
                 )
             )
         }
     }
 
+    /**
+     * Initiates Wi-Fi Direct connection using either a hardware P2P MAC address or an ECHO-NET UUID
+     * (automatically resolved via `nodeIdToP2pAddress` / `addressToNodeIdMap`).
+     */
     @SuppressLint("MissingPermission")
-    fun connect(peerAddress: String, role: NodeRole = NodeRole.ENDPOINT): Boolean {
+    fun connect(peerIdOrAddress: String, role: NodeRole = NodeRole.ENDPOINT): Boolean {
         if (!isSupported || !hasDiscoveryPermission() || p2pManager == null || channel == null) {
             return false
         }
 
+        val resolvedMac = getAddressForNodeId(peerIdOrAddress) ?: peerIdOrAddress
         registerReceiver()
-        connectingPeerAddress = peerAddress
+        connectingPeerAddress = resolvedMac
 
         scope.launch {
-            val mappedNodeId = addressToNodeIdMap[peerAddress]
-            val existing = mappedNodeId?.let { meshNodeDao.getById(it) } ?: meshNodeDao.getById(peerAddress)
+            val mappedNodeId = addressToNodeIdMap[resolvedMac]
+                ?: peerIdOrAddress.takeIf { it != resolvedMac }
+            val existing = mappedNodeId?.let { meshNodeDao.getById(it) }
+                ?: meshNodeDao.getById(resolvedMac)
             existing?.let {
                 meshNodeDao.upsert(it.copy(state = NodeState.CONNECTING))
             }
             researchLogDao.insert(
                 ResearchLogEntity(
                     eventType = "CONNECTION_REQUESTED",
-                    nodeId = mappedNodeId ?: peerAddress,
-                    details = "Requested Wi-Fi Direct connection to peer $peerAddress role=$role"
+                    nodeId = mappedNodeId ?: resolvedMac,
+                    details = "Requested Wi-Fi Direct connection to mac=$resolvedMac (input=$peerIdOrAddress) role=$role"
                 )
             )
         }
 
         val config = WifiP2pConfig().apply {
-            deviceAddress = peerAddress
+            deviceAddress = resolvedMac
             wps.setup = WpsInfo.PBC
             groupOwnerIntent = if (role == NodeRole.RELAY || role == NodeRole.GATEWAY) 15 else 1
         }
 
         p2pManager.connect(channel, config, object : WifiP2pManager.ActionListener {
             override fun onSuccess() {
-                // Connection request accepted by Android OS.
-                // State remains CONNECTING until Android fires WIFI_P2P_CONNECTION_CHANGED_ACTION.
+                // State remains CONNECTING until WIFI_P2P_CONNECTION_CHANGED_ACTION
             }
 
             override fun onFailure(reasonCode: Int) {
                 connectingPeerAddress = null
                 scope.launch {
-                    val mappedNodeId = addressToNodeIdMap[peerAddress]
-                    val existing = mappedNodeId?.let { meshNodeDao.getById(it) } ?: meshNodeDao.getById(peerAddress)
+                    val mappedNodeId = addressToNodeIdMap[resolvedMac]
+                    val existing = mappedNodeId?.let { meshNodeDao.getById(it) }
+                        ?: meshNodeDao.getById(resolvedMac)
                     existing?.let {
                         meshNodeDao.upsert(it.copy(state = NodeState.DISCOVERED))
                     }
                     researchLogDao.insert(
                         ResearchLogEntity(
                             eventType = "CONNECTION_FAILED",
-                            nodeId = mappedNodeId ?: peerAddress,
-                            details = "connect() failed with reasonCode=$reasonCode"
+                            nodeId = mappedNodeId ?: resolvedMac,
+                            details = "connect() to $resolvedMac failed with reasonCode=$reasonCode"
                         )
                     )
                 }
@@ -394,7 +662,11 @@ class WifiDirectDiscoveryManager @Inject constructor(
         connectedPeerAddresses.add(targetAddress)
         connectingPeerAddress = null
 
-        val mappedNodeId = addressToNodeIdMap[targetAddress]
+        val dnsMeta = verifiedP2pPeers[targetAddress]
+        val mappedNodeId = addressToNodeIdMap[targetAddress] ?: dnsMeta?.nodeId
+        if (mappedNodeId != null) {
+            nodeIdToP2pAddress[mappedNodeId] = targetAddress
+        }
         val existing = mappedNodeId?.let { meshNodeDao.getById(it) } ?: meshNodeDao.getById(targetAddress)
         val now = System.currentTimeMillis()
 
@@ -403,7 +675,8 @@ class WifiDirectDiscoveryManager @Inject constructor(
             targetAddress = targetAddress,
             isGroupOwner = info.isGroupOwner,
             timestamp = now,
-            echoNetNodeId = mappedNodeId
+            echoNetNodeId = mappedNodeId,
+            isRescueTeam = dnsMeta?.isRescueTeam == true
         )
 
         meshNodeDao.upsert(updated)
@@ -421,7 +694,6 @@ class WifiDirectDiscoveryManager @Inject constructor(
             )
         )
 
-        // Initiate TCP application transport over Wi-Fi Direct
         if (info.isGroupOwner) {
             wifiDirectTransportManager.startServer()
         } else {
@@ -433,12 +705,13 @@ class WifiDirectDiscoveryManager @Inject constructor(
 
     suspend fun handleDisconnection() {
         wifiDirectTransportManager.closeTransport()
-        val target = connectedPeerAddresses.firstOrNull() ?: connectingPeerAddress
+        val targets = connectedPeerAddresses.toList() + listOfNotNull(connectingPeerAddress)
         connectingPeerAddress = null
         connectedPeerAddresses.clear()
         _connectedInfo.value = null
 
-        if (!target.isNullOrBlank()) {
+        for (target in targets.distinct()) {
+            if (target.isBlank()) continue
             val mappedNodeId = addressToNodeIdMap[target]
             val existing = mappedNodeId?.let { meshNodeDao.getById(it) } ?: meshNodeDao.getById(target)
             val updated = updateNodeOnDisconnection(existing, target)
@@ -485,6 +758,9 @@ class WifiDirectDiscoveryManager @Inject constructor(
     }
 
     companion object {
+        const val SERVICE_INSTANCE = "_echonet"
+        const val SERVICE_TYPE = "_echonet._tcp"
+
         fun mapDeviceStatusToNodeState(status: Int): NodeState {
             return when (status) {
                 WifiP2pDevice.AVAILABLE -> NodeState.DISCOVERED
@@ -501,35 +777,42 @@ class WifiDirectDiscoveryManager @Inject constructor(
             deviceName: String?,
             deviceStatus: Int,
             timestamp: Long = System.currentTimeMillis(),
-            echoNetNodeId: String? = null
+            echoNetNodeId: String? = null,
+            isRescueTeam: Boolean = false
         ): MeshNodeEntity {
             val resolvedId = echoNetNodeId ?: existing?.id ?: deviceAddress
             val resolvedName = if (!deviceName.isNullOrBlank()) {
                 deviceName
             } else {
-                "Peer-${deviceAddress.replace(":", "").takeLast(4).uppercase()}"
+                existing?.name ?: "Peer-${deviceAddress.replace(":", "").takeLast(4).uppercase()}"
             }
 
             val nodeState = mapDeviceStatusToNodeState(deviceStatus)
+            val newCaps = buildList {
+                add("WIFI_DIRECT")
+                if (isRescueTeam) add("RESCUE_TEAM")
+            }
 
             return if (existing != null) {
                 existing.copy(
                     id = resolvedId,
                     name = resolvedName,
                     state = nodeState,
-                    lastSeen = timestamp
+                    lastSeen = timestamp,
+                    capabilities = (existing.capabilities + newCaps).distinct()
                 )
             } else {
                 MeshNodeEntity(
                     id = resolvedId,
                     name = resolvedName,
-                    distance = 0.0, // Real Wi-Fi Direct does not measure distance
-                    signalStrength = 0, // Unmeasured
-                    battery = 0, // Unmeasured
-                    hopCount = 1, // 1-hop direct radio neighbor
+                    distance = 0.0,
+                    signalStrength = 0,
+                    battery = 0,
+                    hopCount = 1,
                     role = NodeRole.ENDPOINT,
                     lastSeen = timestamp,
                     isGateway = false,
+                    capabilities = newCaps,
                     state = nodeState
                 )
             }
@@ -540,16 +823,22 @@ class WifiDirectDiscoveryManager @Inject constructor(
             targetAddress: String,
             isGroupOwner: Boolean,
             timestamp: Long = System.currentTimeMillis(),
-            echoNetNodeId: String? = null
+            echoNetNodeId: String? = null,
+            isRescueTeam: Boolean = false
         ): MeshNodeEntity {
             val resolvedId = echoNetNodeId ?: existing?.id ?: targetAddress
+            val newCaps = buildList {
+                add("WIFI_DIRECT")
+                if (isRescueTeam) add("RESCUE_TEAM")
+            }
             return if (existing != null) {
                 existing.copy(
                     id = resolvedId,
                     state = NodeState.CONNECTED,
                     lastSeen = timestamp,
                     isGateway = if (!isGroupOwner) true else existing.isGateway,
-                    role = if (!isGroupOwner) NodeRole.GATEWAY else existing.role
+                    role = if (!isGroupOwner) NodeRole.GATEWAY else existing.role,
+                    capabilities = (existing.capabilities + newCaps).distinct()
                 )
             } else {
                 MeshNodeEntity(
@@ -562,6 +851,7 @@ class WifiDirectDiscoveryManager @Inject constructor(
                     role = if (!isGroupOwner) NodeRole.GATEWAY else NodeRole.ENDPOINT,
                     lastSeen = timestamp,
                     isGateway = !isGroupOwner,
+                    capabilities = newCaps,
                     state = NodeState.CONNECTED
                 )
             }

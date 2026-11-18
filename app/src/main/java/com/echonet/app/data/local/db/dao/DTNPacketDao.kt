@@ -77,8 +77,8 @@ interface DTNPacketDao {
         SELECT * FROM dtn_packets 
         WHERE expiresAt > :now 
           AND (
-            ((status = 'STORED' OR status = 'QUEUED') AND (destinationNodeId = :destinationNodeId OR destinationNodeId = 'BROADCAST'))
-            OR (status = 'FORWARDING' AND destinationNodeId = 'BROADCAST')
+            ((status = 'STORED' OR status = 'QUEUED') AND (destinationNodeId = :destinationNodeId OR destinationNodeId = 'BROADCAST' OR destinationNodeId = 'RESCUE_TEAM'))
+            OR (status = 'FORWARDING' AND (destinationNodeId = 'BROADCAST' OR destinationNodeId = 'RESCUE_TEAM'))
           )
         ORDER BY priority ASC, createdAt ASC
     """)
