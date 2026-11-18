@@ -52,7 +52,7 @@ object EmergencyProtocols {
             category = EmergencyCategory.MEDICAL,
             title = "Severe Bleeding Control",
             triggerKeywords = listOf(
-                "bleed", "blood", "hemorrh", "laceration", "wound", "deep cut", "arterial", "tourniquet"
+                "bleed", "blood", "blood is flowing", "cut and blood", "hemorrh", "laceration", "wound", "deep cut", "arterial", "tourniquet"
             ),
             shortInstructions = """
                 |1. **Direct pressure** — press firmly with clean cloth or hands immediately
@@ -170,7 +170,7 @@ object EmergencyProtocols {
             category = EmergencyCategory.MEDICAL,
             title = "Fractures & Splinting",
             triggerKeywords = listOf(
-                "fracture", "broken bone", "bone break", "splint", "dislocation", "deformity", "bone snap"
+                "fracture", "broken bone", "possible broken bone", "broken arm", "broken leg", "bone break", "splint", "dislocation", "deformity", "bone snap"
             ),
             shortInstructions = """
                 |1. **Do NOT move** limb or try to straighten bone
@@ -524,5 +524,33 @@ object EmergencyProtocols {
             """.trimMargin().trim(),
             offlinePriorityLevel = 3
         )
+    )
+
+    /**
+     * Offline safe water purification guidance (per docs/AI_AND_TRIAGE.md Section 6 & 8).
+     * Kept separate from [ALL] so core 12 emergency protocol count invariants remain preserved.
+     */
+    val SURVIVAL_WATER: EmergencyProtocol = EmergencyProtocol(
+        id = "surv_water_purification",
+        category = EmergencyCategory.SURVIVAL,
+        title = "Safe Water Purification",
+        triggerKeywords = listOf(
+            "purify water", "water purification", "clean water", "boil water",
+            "filter water", "disinfect water", "drinking water", "safe water"
+        ),
+        shortInstructions = """
+            |1. **Pre-filter cloudy water** — let mud settle and pour through clean cloth or filter
+            |2. **Rolling boil** — boil steadily for at least **1 minute** (3 minutes above 2,000 m)
+            |3. **Chemical option (no fire)** — 2 drops unscented plain bleach per liter; wait 30 minutes
+            |4. **Cool & cover** — store in a clean sealed container
+            |⚠️ **Do NOT** drink water with fuel, chemical, or sewage odors even after boiling
+        """.trimMargin().trim(),
+        detailedInstructions = """
+            |1. **Clarify / Filter:** Let sediment settle; strain through clean layered cloth or coffee filter.
+            |2. **Heat Disinfection (Most Reliable):** Bring water to a full rolling boil for 1 full minute (3 minutes at elevations above 2,000 meters / 6,500 ft).
+            |3. **Chemical Disinfection (If Boiling Unavailable):** Use plain, unscented household liquid chlorine bleach (5–9% sodium hypochlorite). Add 2 drops per liter (4 drops if slightly cloudy), stir thoroughly, and stand covered for 30 minutes.
+            |4. **Safe Storage:** Allow to cool naturally and keep in clean sanitized containers with tight lids.
+        """.trimMargin().trim(),
+        offlinePriorityLevel = 3
     )
 }

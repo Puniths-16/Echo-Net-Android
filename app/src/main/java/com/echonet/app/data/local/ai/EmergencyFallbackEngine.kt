@@ -135,7 +135,7 @@ class EmergencyFallbackEngine @Inject constructor(
     fun findProtocol(query: String): EmergencyProtocol? {
         val lowerQuery = query.lowercase()
 
-        return protocols
+        return (protocols + EmergencyProtocols.SURVIVAL_WATER)
             .filter { protocol ->
                 protocol.triggerKeywords.any { keyword ->
                     lowerQuery.contains(keyword.lowercase())

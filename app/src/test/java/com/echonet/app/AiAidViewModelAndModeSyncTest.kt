@@ -250,6 +250,119 @@ class AiAidViewModelAndModeSyncTest {
     }
 
     @Test
+    fun everydayEmergencyQueriesCreateDeterministicStepCardsWithNoModel() = runTest {
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+
+        val cases = listOf(
+            "Cut and blood is flowing" to "med_bleeding",
+            "Person not breathing — start CPR" to "med_cpr",
+            "Severe burn" to "med_burns",
+            "Someone is choking" to "med_choking",
+            "Possible broken bone" to "med_fracture",
+            "How to purify water" to "surv_water_purification"
+        )
+
+        for ((query, expectedProtocolId) in cases) {
+            viewModel.clearChat()
+            advanceUntilIdle()
+
+            viewModel.sendMessage(query)
+            advanceUntilIdle()
+
+            val msgs = viewModel.messages.value
+            assertEquals("Expected user + card messages for '$query'", 2, msgs.size)
+            val card = msgs[0].stepCard
+            assertTrue("Expected step card for '$query'", card != null)
+            assertEquals(expectedProtocolId, card!!.protocolId)
+            assertEquals(0, card.currentStepIndex)
+            assertFalse(card.isCompleted)
+            assertTrue(card.steps.isNotEmpty())
+        }
+    }
+
+    @Test
+    fun stepCardTransitionsPreviousNextCompleteAndRestartPersistInRoomAndTransient() = runTest {
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+
+        viewModel.sendMessage("Severe burn")
+        advanceUntilIdle()
+
+        var cardMsg = viewModel.messages.value.first()
+        var card = cardMsg.stepCard!!
+        val totalSteps = card.steps.size
+        assertTrue(totalSteps >= 3)
+        assertEquals(0, card.currentStepIndex)
+        assertFalse(card.isCompleted)
+
+        // Advance through every step to completion
+        for (expectedIdx in 1 until totalSteps) {
+            viewModel.nextCardStep(cardMsg.id)
+            advanceUntilIdle()
+            cardMsg = viewModel.messages.value.first()
+            card = cardMsg.stepCard!!
+            assertEquals(expectedIdx, card.currentStepIndex)
+            assertFalse(card.isCompleted)
+        }
+
+        // Pressing Finish on the last step marks card completed
+        viewModel.nextCardStep(cardMsg.id)
+        advanceUntilIdle()
+        cardMsg = viewModel.messages.value.first()
+        card = cardMsg.stepCard!!
+        assertTrue(card.isCompleted)
+        assertEquals(totalSteps - 1, card.currentStepIndex)
+
+        // Pressing Previous from completed returns to last active step
+        viewModel.previousCardStep(cardMsg.id)
+        advanceUntilIdle()
+        cardMsg = viewModel.messages.value.first()
+        card = cardMsg.stepCard!!
+        assertFalse(card.isCompleted)
+        assertEquals(totalSteps - 1, card.currentStepIndex)
+
+        // Complete again and Restart resets cleanly to Step 1 (index 0)
+        viewModel.nextCardStep(cardMsg.id)
+        advanceUntilIdle()
+        viewModel.restartCardSteps(cardMsg.id)
+        advanceUntilIdle()
+        cardMsg = viewModel.messages.value.first()
+        card = cardMsg.stepCard!!
+        assertFalse(card.isCompleted)
+        assertEquals(0, card.currentStepIndex)
+
+        // Also verify step transitions work when Room insert throws (transient fallback)
+        fakeDao.throwOnInsert = true
+        viewModel.clearChat()
+        advanceUntilIdle()
+        viewModel.sendMessage("Cut and blood is flowing")
+        advanceUntilIdle()
+        val transientMsg = viewModel.messages.value.first()
+        assertEquals("med_bleeding", transientMsg.stepCard?.protocolId)
+        viewModel.nextCardStep(transientMsg.id)
+        advanceUntilIdle()
+        val updatedTransient = viewModel.messages.value.first()
+        assertEquals(1, updatedTransient.stepCard?.currentStepIndex)
+        assertEquals(2, viewModel.messages.value.size)
+    }
+
+    @Test
+    fun incidentalWaterMentionDoesNotFalseTriggerWaterPurificationCard() = runTest {
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+
+        viewModel.sendMessage("Can I take a water break?")
+        advanceUntilIdle()
+
+        val msgs = viewModel.messages.value
+        assertEquals(2, msgs.size)
+        assertEquals("assistant", msgs[0].role)
+        assertTrue(msgs[0].stepCard == null)
+        assertEquals("NO GGUF → TRIAGE READY", viewModel.lastRoute.value)
+    }
+
+    @Test
     fun markdownParserHandlesEdgeCasesSafely() {
         val cases = listOf(
             "",

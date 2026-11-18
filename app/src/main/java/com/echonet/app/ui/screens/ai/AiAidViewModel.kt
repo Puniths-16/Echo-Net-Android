@@ -7,12 +7,16 @@ import com.echonet.app.data.local.ai.AiMode
 import com.echonet.app.data.local.ai.AiRuntimeGuard
 import com.echonet.app.data.local.ai.AiRuntimeLogger
 import com.echonet.app.data.local.ai.AiRuntimeManager
+import com.echonet.app.data.local.ai.EmergencyEvaluationResult
 import com.echonet.app.data.local.ai.EmergencyFallbackEngine
 import com.echonet.app.data.local.ai.EmergencyProtocol
 import com.echonet.app.data.local.ai.LlmInferenceService
 import com.echonet.app.data.local.ai.LlmState
 import com.echonet.app.data.local.ai.ModelRepository
 import com.echonet.app.data.local.ai.ResponseSafetyFilter
+import com.echonet.app.data.local.ai.StepCardCodec
+import com.echonet.app.data.local.ai.StepCardFactory
+import com.echonet.app.data.local.ai.StepCardState
 import com.echonet.app.data.local.ai.SystemPromptRouter
 import com.echonet.app.data.local.ai.TriageAssessmentInput
 import com.echonet.app.data.local.ai.TriageResult
@@ -31,6 +35,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 
@@ -38,7 +43,8 @@ data class AiMessage(
     val id: String,
     val role: String,
     val content: String,
-    val isStreaming: Boolean = false
+    val isStreaming: Boolean = false,
+    val stepCard: StepCardState? = null
 )
 
 /**
@@ -78,6 +84,7 @@ class AiAidViewModel @Inject constructor(
 
     private val _transientMessages = MutableStateFlow<List<TransientAiMessage>>(emptyList())
     private val _streamingDraft = MutableStateFlow<AiMessage?>(null)
+    private val messageTimestamps = ConcurrentHashMap<String, Long>()
 
     private val persistedMessages = aiMessageDao.getAllMessages()
         .catch { e ->
@@ -93,9 +100,17 @@ class AiAidViewModel @Inject constructor(
         val merged = buildList {
             transient.forEach { add(it) }
             entities.forEach { entity ->
+                val (decodedCard, summaryText) = StepCardCodec.decode(entity.content)
+                messageTimestamps[entity.id] = entity.timestamp
                 add(
                     TransientAiMessage(
-                        message = AiMessage(entity.id, entity.role, entity.content, isStreaming = false),
+                        message = AiMessage(
+                            id = entity.id,
+                            role = entity.role,
+                            content = summaryText,
+                            isStreaming = false,
+                            stepCard = decodedCard
+                        ),
                         timestamp = entity.timestamp
                     )
                 )
@@ -204,14 +219,23 @@ class AiAidViewModel @Inject constructor(
     }
 
     private suspend fun persistMessageSafely(entity: AiMessageEntity) {
+        messageTimestamps[entity.id] = entity.timestamp
         try {
             aiMessageDao.insertMessage(entity)
+            _transientMessages.update { existing -> existing.filterNot { it.message.id == entity.id } }
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to persist AI message to Room; displaying transient copy", t)
+            val (decodedCard, summaryText) = StepCardCodec.decode(entity.content)
             val transientItem = TransientAiMessage(
-                message = AiMessage(entity.id, entity.role, entity.content, isStreaming = false),
+                message = AiMessage(
+                    id = entity.id,
+                    role = entity.role,
+                    content = summaryText,
+                    isStreaming = false,
+                    stepCard = decodedCard
+                ),
                 timestamp = entity.timestamp
             )
             _transientMessages.update { existing ->
@@ -266,8 +290,10 @@ class AiAidViewModel @Inject constructor(
                     logFallbackSafely("Deterministic Route: ${evaluation.protocolId}")
 
                     val aiMsgId = UUID.randomUUID().toString()
+                    val stepCard = StepCardFactory.fromEvaluation(evaluation)
+                    val encodedContent = StepCardCodec.encode(stepCard, evaluation.instructions)
                     persistMessageSafely(
-                        AiMessageEntity(aiMsgId, role, evaluation.instructions, nextTimestamp())
+                        AiMessageEntity(aiMsgId, role, encodedContent, nextTimestamp())
                     )
                     return@launch
                 }
@@ -326,7 +352,7 @@ class AiAidViewModel @Inject constructor(
                     AiMessageEntity(
                         id = UUID.randomUUID().toString(),
                         role = "assistant",
-                        content = "Local AI Aid encountered an unexpected error. Verified **START Triage** and all **12 Protocols** remain fully available above.",
+                        content = "Local AI Aid encountered an unexpected error. Tap any everyday emergency card below for verified offline step-by-step guidance.",
                         timestamp = nextTimestamp()
                     )
                 )
@@ -359,7 +385,7 @@ class AiAidViewModel @Inject constructor(
             }
 
             var finalContent = responseBuilder.toString().ifBlank {
-                "I couldn't generate a response. Please try again or use START Triage / 12 Protocols above."
+                "I couldn't generate a response. Please try again or tap an emergency chip below for offline step-by-step guidance."
             }
             finalContent = safetyFilter.filterResponse(finalContent, mode)
 
@@ -424,8 +450,8 @@ class AiAidViewModel @Inject constructor(
                     appendLine()
                 }
             }
-            appendLine("🛡️ **Verified Offline Emergency Triage is 100% Active${if (isDisasterMode) " (Disaster Priority)" else ""}:**")
-            appendLine("All 12 certified first-aid protocols (CPR, Severe Bleeding, Burns, Fractures, Choking, Shock, Hypothermia, Heatstroke, Seizures, Snakebite, Head/Spine Trauma, Evacuation) and START Mass-Casualty Triage operate deterministically with zero AI model required.")
+            appendLine("🛡️ **Verified Offline Emergency Guidance is 100% Active${if (isDisasterMode) " (Disaster Priority)" else ""}:**")
+            appendLine("Tap any common emergency chip below (bleeding, CPR, burns, choking, fractures, water purification) or describe the situation for instant step-by-step cards with zero AI model required.")
             appendLine()
             appendLine("💡 To enable conversational natural-language support offline, tap **AI Models Settings (⚙)** and import `qwen3-0.6b-q4_k_m.gguf` (~484 MB).")
         }.trim()
@@ -433,6 +459,33 @@ class AiAidViewModel @Inject constructor(
         persistMessageSafely(
             AiMessageEntity(aiMsgId, "assistant", response, nextTimestamp())
         )
+    }
+
+    fun nextCardStep(messageId: String) = updateCardStep(messageId) { it.nextStep() }
+
+    fun previousCardStep(messageId: String) = updateCardStep(messageId) { it.previousStep() }
+
+    fun restartCardSteps(messageId: String) = updateCardStep(messageId) { it.restart() }
+
+    private fun updateCardStep(messageId: String, transform: (StepCardState) -> StepCardState) {
+        val target = messages.value.firstOrNull { it.id == messageId } ?: return
+        val currentCard = target.stepCard ?: return
+        val updatedCard = transform(currentCard)
+        if (updatedCard == currentCard) return
+
+        val encoded = StepCardCodec.encode(updatedCard, target.content)
+        val preservedTimestamp = messageTimestamps[messageId] ?: nextTimestamp()
+
+        viewModelScope.launch {
+            persistMessageSafely(
+                AiMessageEntity(
+                    id = target.id,
+                    role = target.role,
+                    content = encoded,
+                    timestamp = preservedTimestamp
+                )
+            )
+        }
     }
 
     val protocols: List<EmergencyProtocol> = fallbackEngine.getAllProtocols()
@@ -455,12 +508,23 @@ class AiAidViewModel @Inject constructor(
             }
         }.trim()
 
+        val evaluation = EmergencyEvaluationResult(
+            protocolId = "start_triage_${result.category.code.lowercase()}",
+            category = result.category,
+            urgency = result.priority,
+            instructions = instructions,
+            isImmediateMedicalEmergency = result.priority == 1,
+            triageResult = result
+        )
+        val stepCard = StepCardFactory.fromEvaluation(evaluation)
+        val encodedContent = StepCardCodec.encode(stepCard, instructions)
+
         _lastRoute.value = "START_TRIAGE: ${result.category.code}"
         _runtimeStatus.value = RuntimeStatus.FALLBACK_ACTIVE
 
         viewModelScope.launch {
             persistMessageSafely(
-                AiMessageEntity(UUID.randomUUID().toString(), role, instructions, nextTimestamp())
+                AiMessageEntity(UUID.randomUUID().toString(), role, encodedContent, nextTimestamp())
             )
         }
         return result
@@ -478,12 +542,15 @@ class AiAidViewModel @Inject constructor(
             appendLine(protocol.detailedInstructions)
         }.trim()
 
+        val stepCard = StepCardFactory.fromProtocol(protocol)
+        val encodedContent = StepCardCodec.encode(stepCard, formatted)
+
         _lastRoute.value = "PROTOCOL: ${protocol.id}"
         _runtimeStatus.value = RuntimeStatus.FALLBACK_ACTIVE
 
         viewModelScope.launch {
             persistMessageSafely(
-                AiMessageEntity(UUID.randomUUID().toString(), "protocol", formatted, nextTimestamp())
+                AiMessageEntity(UUID.randomUUID().toString(), "protocol", encodedContent, nextTimestamp())
             )
         }
     }
@@ -492,6 +559,7 @@ class AiAidViewModel @Inject constructor(
         viewModelScope.launch {
             _streamingDraft.value = null
             _transientMessages.value = emptyList()
+            messageTimestamps.clear()
             try {
                 aiMessageDao.deleteAll()
             } catch (e: CancellationException) {

@@ -241,7 +241,16 @@ fun EchoNetNavigation(
                 }
                 composable(Screen.AiAid.route) {
                     AiAidScreen(
-                        onNavigateToModels = { navController.navigate("ai_models") }
+                        onNavigateToModels = { navController.navigate("ai_models") },
+                        onEscalateToSos = {
+                            navController.navigate(Screen.Sos.route) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }
                     )
                 }
 

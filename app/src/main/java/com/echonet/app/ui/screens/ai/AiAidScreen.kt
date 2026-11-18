@@ -1,9 +1,13 @@
 package com.echonet.app.ui.screens.ai
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,13 +18,13 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -35,15 +39,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.echonet.app.data.local.ai.AiMode
-import com.echonet.app.data.local.ai.EmergencyProtocol
 import com.echonet.app.data.local.ai.LlmState
-import com.echonet.app.data.local.ai.TriageAssessmentInput
+import com.echonet.app.data.local.ai.StepCardState
 import com.echonet.app.ui.components.Badge
 import com.echonet.app.ui.components.EchoNetCard
 import com.echonet.app.ui.components.GlassyBackdrop
@@ -52,9 +55,17 @@ import com.echonet.app.ui.components.MarkdownText
 import com.echonet.app.ui.theme.*
 import kotlinx.coroutines.launch
 
+private data class QuickEmergencyChip(
+    val tagKey: String,
+    val label: String,
+    val query: String,
+    val accent: Color
+)
+
 @Composable
 fun AiAidScreen(
     onNavigateToModels: () -> Unit = {},
+    onEscalateToSos: () -> Unit = {},
     viewModel: AiAidViewModel = hiltViewModel()
 ) {
     val messages by viewModel.messages.collectAsState()
@@ -66,20 +77,51 @@ fun AiAidScreen(
 
     var inputText by remember { mutableStateOf("") }
     var showDebug by remember { mutableStateOf(false) }
-    var showTriageDialog by remember { mutableStateOf(false) }
-    var showProtocolsDialog by remember { mutableStateOf(false) }
-    var selectedProtocolDetail by remember { mutableStateOf<EmergencyProtocol?>(null) }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.refreshModel()
     }
 
-    val quickPrompts = listOf(
-        "START Triage", "Victim not breathing", "Arterial bleed", "CPR adult",
-        "Choking adult", "Treat burn", "Fracture splint", "Shock signs",
-        "Heatstroke", "Hypothermia", "Seizure help", "Snakebite",
-        "Spinal trauma", "Evacuation", "Purify water"
-    )
+    val quickChips = remember {
+        listOf(
+            QuickEmergencyChip(
+                tagKey = "bleeding",
+                label = "Cut & blood flowing",
+                query = "Cut and blood is flowing",
+                accent = Crisis
+            ),
+            QuickEmergencyChip(
+                tagKey = "breathing",
+                label = "Not breathing / CPR",
+                query = "Person not breathing — start CPR",
+                accent = Crisis
+            ),
+            QuickEmergencyChip(
+                tagKey = "burns",
+                label = "Severe burn",
+                query = "Severe burn",
+                accent = Warning
+            ),
+            QuickEmergencyChip(
+                tagKey = "choking",
+                label = "Choking",
+                query = "Someone is choking",
+                accent = Warning
+            ),
+            QuickEmergencyChip(
+                tagKey = "fracture",
+                label = "Broken bone",
+                query = "Possible broken bone",
+                accent = Signal
+            ),
+            QuickEmergencyChip(
+                tagKey = "water",
+                label = "Purify water",
+                query = "How to purify water",
+                accent = Accent
+            )
+        )
+    }
 
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
@@ -112,9 +154,9 @@ fun AiAidScreen(
                     )
                     Text(
                         text = if (aiMode == AiMode.DISASTER) {
-                            "Offline Triage Active • Crisis Disaster Mode"
+                            "Offline Guidance • Crisis Disaster Mode"
                         } else {
-                            "Offline Deterministic Triage Active"
+                            "Offline Emergency Guidance"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (aiMode == AiMode.DISASTER) Crisis else Accent
@@ -139,7 +181,7 @@ fun AiAidScreen(
                         is LlmState.LoadingTokenizer,
                         is LlmState.AllocatingMemory,
                         is LlmState.WarmingUp -> "Loading"
-                        is LlmState.NotLoaded -> "Triage Only"
+                        is LlmState.NotLoaded -> "Offline Guide"
                         is LlmState.Error -> "AI Error"
                     }
 
@@ -184,50 +226,6 @@ fun AiAidScreen(
                 }
             }
 
-            // Deterministic Action Bar: START Triage & 12 Verified Protocols
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Button(
-                    onClick = { showTriageDialog = true },
-                    colors = ButtonDefaults.buttonColors(containerColor = Crisis),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("ai_triage_button")
-                ) {
-                    Icon(Icons.Outlined.Emergency, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("START Triage", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                }
-
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .tintedGlass(accentColor = Signal, shape = RoundedCornerShape(14.dp))
-                        .clickable { showProtocolsDialog = true }
-                        .testTag("ai_protocols_button")
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.MedicalServices, contentDescription = null, tint = Signal, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            "12 Protocols",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Foreground,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            }
-
             // Runtime Diagnostics Panel (tap status pill to toggle)
             if (showDebug) {
                 val lastInitLog by viewModel.lastInitLog.collectAsState()
@@ -262,7 +260,7 @@ fun AiAidScreen(
 
                         DebugRow("Status:", runtimeStatus.name, runtimeColor)
                         DebugRow("Router:", lastRoute, Signal)
-                        DebugRow("Emergency Triage:", "100% OPERATIONAL (Deterministic)", Accent)
+                        DebugRow("Offline Step Cards:", "100% OPERATIONAL (Deterministic)", Accent)
                         DebugRow(
                             "LLM State:",
                             when (llmState) {
@@ -337,13 +335,14 @@ fun AiAidScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Badge(
-                                    text = if (llmState is LlmState.Ready) "QWEN3-0.6B + TRIAGE READY" else "OFFLINE TRIAGE READY",
+                                    text = if (llmState is LlmState.Ready) "QWEN3-0.6B + STEP GUIDE READY" else "OFFLINE STEP GUIDE READY",
                                     color = if (llmState is LlmState.Ready) Accent else Signal
                                 )
                                 Text(
-                                    text = "Deterministic first-aid protocols and START Mass-Casualty Triage always run immediately with zero LLM delay.",
+                                    text = "Tap a common emergency below for step-by-step guidance, or describe what happened.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MutedForeground
+                                    color = MutedForeground,
+                                    textAlign = TextAlign.Center
                                 )
                                 if (llmState !is LlmState.Ready) {
                                     OutlinedButton(
@@ -417,7 +416,18 @@ fun AiAidScreen(
                                         MarkdownText(text = msg.content, color = Color.White)
                                     }
                                 } else {
+                                    val card = msg.stepCard
                                     when {
+                                        card != null -> {
+                                            StepGuidanceCard(
+                                                messageId = msg.id,
+                                                card = card,
+                                                onPreviousStep = { viewModel.previousCardStep(msg.id) },
+                                                onNextStep = { viewModel.nextCardStep(msg.id) },
+                                                onRestart = { viewModel.restartCardSteps(msg.id) },
+                                                onEscalateToSos = onEscalateToSos
+                                            )
+                                        }
                                         msg.role == "triage_red" -> {
                                             TriageBadgeCard(
                                                 badgeText = "START TRIAGE: IMMEDIATE (RED)",
@@ -512,36 +522,33 @@ fun AiAidScreen(
                 }
             }
 
-            // Quick prompts strip
+            // Everyday Pre-Loaded Emergency Prompts Strip
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(quickPrompts) { prompt ->
+                items(quickChips, key = { it.tagKey }) { chip ->
                     Box(
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .glassmorphism(
                                 shape = RoundedCornerShape(18.dp),
-                                backgroundColor = if (isGenerating) CardGlass else CardElevated.copy(alpha = 0.72f),
-                                borderColor = if (isGenerating) GlassRimBottom else Accent.copy(alpha = 0.42f)
+                                backgroundColor = if (isGenerating) CardGlass else CardElevated.copy(alpha = 0.78f),
+                                borderColor = if (isGenerating) GlassRimBottom else chip.accent.copy(alpha = 0.52f)
                             )
                             .clickable(enabled = !isGenerating) {
-                                if (prompt == "START Triage") {
-                                    showTriageDialog = true
-                                } else {
-                                    viewModel.sendMessage(prompt)
-                                }
+                                viewModel.sendMessage(chip.query)
                             }
+                            .testTag("quick_emergency_chip_${chip.tagKey}")
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = prompt,
+                            text = chip.label,
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (isGenerating) MutedForeground else Accent,
-                            fontWeight = FontWeight.Medium
+                            color = if (isGenerating) MutedForeground else chip.accent,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
@@ -564,7 +571,7 @@ fun AiAidScreen(
                     modifier = Modifier
                         .weight(1f)
                         .testTag("ai_prompt_input"),
-                    placeholder = { Text("Ask emergency guidance...", color = MutedForeground) },
+                    placeholder = { Text("Describe the emergency...", color = MutedForeground) },
                     colors = TextFieldDefaults.colors(
                         focusedContainerColor = Color.Transparent,
                         unfocusedContainerColor = Color.Transparent,
@@ -608,31 +615,283 @@ fun AiAidScreen(
             }
         }
     }
+}
 
-    if (showTriageDialog) {
-        TriageAssessmentDialog(
-            onDismiss = { showTriageDialog = false },
-            onAssess = { input -> viewModel.performTriage(input) }
-        )
+@Composable
+private fun StepGuidanceCard(
+    messageId: String,
+    card: StepCardState,
+    onPreviousStep: () -> Unit,
+    onNextStep: () -> Unit,
+    onRestart: () -> Unit,
+    onEscalateToSos: () -> Unit
+) {
+    val accentColor = when (card.urgencyLevel) {
+        1 -> Crisis
+        2 -> Warning
+        else -> Signal
+    }
+    val stepCount = card.steps.size.coerceAtLeast(1)
+    val safeIndex = card.currentStepIndex.coerceIn(0, stepCount - 1)
+    val progressFraction = if (card.isCompleted) {
+        1f
+    } else {
+        (safeIndex + 1).toFloat() / stepCount.toFloat()
+    }
+    val stepPillText = if (card.isCompleted) {
+        "COMPLETED"
+    } else {
+        "Step ${safeIndex + 1} of $stepCount"
     }
 
-    if (showProtocolsDialog) {
-        ProtocolsListDialog(
-            protocols = viewModel.protocols,
-            onDismiss = { showProtocolsDialog = false },
-            onSelectProtocol = { protocol -> selectedProtocolDetail = protocol }
-        )
-    }
-
-    selectedProtocolDetail?.let { protocol ->
-        ProtocolDetailDialog(
-            protocol = protocol,
-            onDismiss = { selectedProtocolDetail = null },
-            onPostToChat = {
-                viewModel.selectProtocol(protocol)
-                selectedProtocolDetail = null
+    EchoNetCard(
+        accentTint = if (card.isCompleted) Accent else accentColor,
+        contentPadding = PaddingValues(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(max = 380.dp)
+            .testTag("step_guidance_card_${card.protocolId}")
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Badge(text = card.severityLabel, color = if (card.isCompleted) Accent else accentColor)
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(CardElevated.copy(alpha = 0.85f))
+                        .border(1.dp, Border.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = stepPillText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (card.isCompleted) Accent else Foreground,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
-        )
+
+            Text(
+                text = card.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = Foreground,
+                fontWeight = FontWeight.Bold
+            )
+
+            LinearProgressIndicator(
+                progress = { progressFraction },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp)),
+                color = if (card.isCompleted) Accent else accentColor,
+                trackColor = CardElevated.copy(alpha = 0.65f)
+            )
+
+            AnimatedContent(
+                targetState = card.isCompleted to safeIndex,
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                label = "step_card_body"
+            ) { (completed, index) ->
+                if (completed) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Accent.copy(alpha = 0.10f))
+                            .border(1.dp, Accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Outlined.CheckCircle,
+                                contentDescription = "Completed",
+                                tint = Accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "All $stepCount Steps Completed",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Accent,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = card.exitCondition,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Foreground
+                        )
+                    }
+                } else {
+                    val activeStep = card.steps[index]
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(CardElevated.copy(alpha = 0.55f))
+                            .border(1.dp, Border.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = activeStep.headline,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Foreground,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = activeStep.instruction,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Foreground.copy(alpha = 0.94f)
+                        )
+                        activeStep.warning?.takeIf { it.isNotBlank() }?.let { warnText ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Crisis.copy(alpha = 0.14f))
+                                    .border(1.dp, Crisis.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.WarningAmber,
+                                    contentDescription = "Safety warning",
+                                    tint = Crisis,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .padding(top = 1.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = warnText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Foreground
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Primary Step Progression Controls (Previous + Next Step / Finish / Restart)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val canGoBack = card.isCompleted || safeIndex > 0
+                OutlinedButton(
+                    onClick = onPreviousStep,
+                    enabled = canGoBack,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (canGoBack) Border.copy(alpha = 0.8f) else Border.copy(alpha = 0.3f)
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("step_previous_button_$messageId")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Previous", maxLines = 1)
+                }
+
+                if (card.isCompleted) {
+                    Button(
+                        onClick = onRestart,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Accent,
+                            contentColor = Background
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1.35f)
+                            .heightIn(min = 48.dp)
+                            .testTag("step_restart_button_$messageId")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Replay,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Restart Steps", fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                } else {
+                    val isFinalStep = safeIndex == stepCount - 1
+                    Button(
+                        onClick = onNextStep,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Accent,
+                            contentColor = Background
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1.35f)
+                            .heightIn(min = 48.dp)
+                            .testTag("step_next_button_$messageId")
+                    ) {
+                        Text(
+                            text = if (isFinalStep) "Finish" else "Next Step",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            imageVector = if (isFinalStep) Icons.Outlined.Check else Icons.AutoMirrored.Outlined.ArrowForward,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+
+            // Escalate to SOS Action
+            OutlinedButton(
+                onClick = onEscalateToSos,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, Crisis.copy(alpha = 0.72f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = Crisis.copy(alpha = 0.14f),
+                    contentColor = Crisis
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("step_escalate_sos_button_$messageId")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Warning,
+                    contentDescription = null,
+                    tint = Crisis,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Escalate to SOS",
+                    color = Crisis,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Text(
+                text = "${card.escalationCondition} • ${card.reviewedVersion}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MutedForeground
+            )
+        }
     }
 }
 
@@ -672,334 +931,4 @@ private fun TriageBadgeCard(
             }
         }
     }
-}
-
-@Composable
-private fun TriageAssessmentDialog(
-    onDismiss: () -> Unit,
-    onAssess: (TriageAssessmentInput) -> Unit
-) {
-    var selectedTab by remember { mutableStateOf(0) }
-    var canWalk by remember { mutableStateOf(false) }
-    var isBreathing by remember { mutableStateOf(true) }
-    var breathingAfterReposition by remember { mutableStateOf<Boolean?>(null) }
-    var respiratoryRate by remember { mutableStateOf(20) }
-    var radialPulsePresent by remember { mutableStateOf(true) }
-    var canObeyCommands by remember { mutableStateOf(true) }
-    var hasSevereBleeding by remember { mutableStateOf(false) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.Emergency, contentDescription = null, tint = Crisis)
-                Spacer(modifier = Modifier.width(8.dp))
-                Column {
-                    Text("START Triage Assessment", style = MaterialTheme.typography.titleMedium, color = Foreground, fontWeight = FontWeight.Bold)
-                    Text("Deterministic Clinical RPM Algorithm", style = MaterialTheme.typography.labelSmall, color = Accent)
-                }
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 440.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        label = { Text("Scenarios") },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = AccentDark,
-                            selectedLabelColor = Color.White
-                        )
-                    )
-                    FilterChip(
-                        selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        label = { Text("Step-by-Step Vitals") },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = AccentDark,
-                            selectedLabelColor = Color.White
-                        )
-                    )
-                }
-
-                if (selectedTab == 0) {
-                    Text("Tap any casualty scenario to evaluate instantly:", style = MaterialTheme.typography.bodySmall, color = MutedForeground)
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    val scenarios = listOf(
-                        Triple(
-                            "Casualty 1: Catastrophic Bleeding (RED)",
-                            "Ambulatory casualty with spurting arterial bleed (MARCH override)",
-                            TriageAssessmentInput(canWalk = true, hasSevereBleeding = true)
-                        ),
-                        Triple(
-                            "Casualty 2: Airway Obstruction (RED)",
-                            "Apneic casualty; breathing resumed after head-tilt airway opening",
-                            TriageAssessmentInput(canWalk = false, isBreathing = false, breathingAfterReposition = true)
-                        ),
-                        Triple(
-                            "Casualty 3: Tachypnea > 30 bpm (RED)",
-                            "Rapid breathing (35 bpm), gasping for air, palpable radial pulse",
-                            TriageAssessmentInput(canWalk = false, isBreathing = true, respiratoryRateBpm = 35)
-                        ),
-                        Triple(
-                            "Casualty 4: Compound Fracture (YELLOW)",
-                            "Non-ambulatory leg fracture, normal breathing (18 bpm), obeys commands",
-                            TriageAssessmentInput(canWalk = false, isBreathing = true, respiratoryRateBpm = 18, radialPulsePresent = true, canObeyCommands = true)
-                        ),
-                        Triple(
-                            "Casualty 5: Walking Wounded (GREEN)",
-                            "Ambulatory casualty able to follow instructions, minor scrapes",
-                            TriageAssessmentInput(canWalk = true, hasSevereBleeding = false)
-                        ),
-                        Triple(
-                            "Casualty 6: Expectant / Deceased (BLACK)",
-                            "No spontaneous respiration after manual airway repositioning",
-                            TriageAssessmentInput(canWalk = false, isBreathing = false, breathingAfterReposition = false)
-                        )
-                    )
-
-                    scenarios.forEach { (title, subtitle, input) ->
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(CardElevated.copy(alpha = 0.72f))
-                                .border(1.dp, Border.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
-                                .clickable {
-                                    onAssess(input)
-                                    onDismiss()
-                                }
-                                .padding(12.dp)
-                        ) {
-                            Column {
-                                Text(title, style = MaterialTheme.typography.labelLarge, color = Foreground, fontWeight = FontWeight.SemiBold)
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MutedForeground)
-                            }
-                        }
-                    }
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("1. Can casualty walk?", style = MaterialTheme.typography.bodySmall, color = Foreground)
-                            Switch(checked = canWalk, onCheckedChange = { canWalk = it })
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("2. Catastrophic external bleed?", style = MaterialTheme.typography.bodySmall, color = Foreground)
-                            Switch(checked = hasSevereBleeding, onCheckedChange = { hasSevereBleeding = it })
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("3. Spontaneous breathing present?", style = MaterialTheme.typography.bodySmall, color = Foreground)
-                            Switch(checked = isBreathing, onCheckedChange = { isBreathing = it })
-                        }
-                        if (!isBreathing) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("   Breathing after airway reposition?", style = MaterialTheme.typography.bodySmall, color = Foreground)
-                                Switch(
-                                    checked = breathingAfterReposition == true,
-                                    onCheckedChange = { breathingAfterReposition = it }
-                                )
-                            }
-                        } else {
-                            Text("4. Respiratory rate: $respiratoryRate bpm", style = MaterialTheme.typography.bodySmall, color = Foreground)
-                            Slider(
-                                value = respiratoryRate.toFloat(),
-                                onValueChange = { respiratoryRate = it.toInt() },
-                                valueRange = 5f..45f,
-                                steps = 7
-                            )
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("5. Radial pulse palpable?", style = MaterialTheme.typography.bodySmall, color = Foreground)
-                                Switch(checked = radialPulsePresent, onCheckedChange = { radialPulsePresent = it })
-                            }
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("6. Can obey simple commands?", style = MaterialTheme.typography.bodySmall, color = Foreground)
-                                Switch(checked = canObeyCommands, onCheckedChange = { canObeyCommands = it })
-                            }
-                        }
-
-                        Button(
-                            onClick = {
-                                onAssess(
-                                    TriageAssessmentInput(
-                                        canWalk = canWalk,
-                                        isBreathing = isBreathing,
-                                        breathingAfterReposition = if (!isBreathing) breathingAfterReposition else null,
-                                        respiratoryRateBpm = if (isBreathing) respiratoryRate else null,
-                                        radialPulsePresent = if (isBreathing) radialPulsePresent else null,
-                                        canObeyCommands = if (isBreathing) canObeyCommands else null,
-                                        hasSevereBleeding = hasSevereBleeding
-                                    )
-                                )
-                                onDismiss()
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Crisis),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .padding(top = 6.dp)
-                        ) {
-                            Text("Run START Triage Algorithm", color = Color.White, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
-                Text("Close", color = MutedForeground)
-            }
-        },
-        containerColor = CardGlassStrong,
-        shape = RoundedCornerShape(24.dp)
-    )
-}
-
-@Composable
-private fun ProtocolsListDialog(
-    protocols: List<EmergencyProtocol>,
-    onDismiss: () -> Unit,
-    onSelectProtocol: (EmergencyProtocol) -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.MedicalServices, contentDescription = null, tint = Signal)
-                Spacer(modifier = Modifier.width(8.dp))
-                Column {
-                    Text("12 Verified Offline Protocols", style = MaterialTheme.typography.titleMedium, color = Foreground, fontWeight = FontWeight.Bold)
-                    Text("100% Deterministic • Zero LLM Dependency", style = MaterialTheme.typography.labelSmall, color = Signal)
-                }
-            }
-        },
-        text = {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 400.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(protocols) { protocol ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(CardElevated.copy(alpha = 0.72f))
-                            .border(1.dp, Border.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
-                            .clickable { onSelectProtocol(protocol) }
-                            .padding(12.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(protocol.title, style = MaterialTheme.typography.labelLarge, color = Foreground, fontWeight = FontWeight.SemiBold)
-                                Text(protocol.category.name, style = MaterialTheme.typography.labelSmall, color = MutedForeground)
-                            }
-                            val badgeColor = when (protocol.offlinePriorityLevel) {
-                                1 -> Crisis
-                                2 -> Warning
-                                else -> Accent
-                            }
-                            Badge(text = "P${protocol.offlinePriorityLevel}", color = badgeColor)
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
-                Text("Close", color = MutedForeground)
-            }
-        },
-        containerColor = CardGlassStrong,
-        shape = RoundedCornerShape(24.dp)
-    )
-}
-
-@Composable
-private fun ProtocolDetailDialog(
-    protocol: EmergencyProtocol,
-    onDismiss: () -> Unit,
-    onPostToChat: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Column {
-                Text(protocol.title, style = MaterialTheme.typography.titleMedium, color = Foreground, fontWeight = FontWeight.Bold)
-                Text("Priority Level ${protocol.offlinePriorityLevel} • Verified Guidance", style = MaterialTheme.typography.labelSmall, color = Accent)
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 380.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                Text("IMMEDIATE DISASTER ACTIONS", style = MaterialTheme.typography.labelSmall, color = Signal, fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.height(4.dp))
-                MarkdownText(text = protocol.shortInstructions, color = Foreground)
-
-                Spacer(modifier = Modifier.height(12.dp))
-                HorizontalDivider(color = Border)
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Text("DETAILED CLINICAL STEPS", style = MaterialTheme.typography.labelSmall, color = MutedForeground, fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.height(4.dp))
-                MarkdownText(text = protocol.detailedInstructions, color = Foreground)
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    onPostToChat()
-                    onDismiss()
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = Accent),
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
-                Text("Add to Chat Log", color = Background, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
-                Text("Back", color = MutedForeground)
-            }
-        },
-        containerColor = CardGlassStrong,
-        shape = RoundedCornerShape(24.dp)
-    )
 }
