@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
+import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -18,11 +19,13 @@ class BatteryMonitor @Inject constructor(
 ) {
     fun getBatteryLevelUpdates(): Flow<Int> = callbackFlow {
         // Send initial value immediately
-        val initialIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val initialIntent = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
         initialIntent?.let { intent ->
             val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
             val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
-            if (level != -1 && scale != -1) {
+            if (level != -1 && scale > 0) {
                 val batteryPct = (level * 100 / scale.toFloat()).toInt()
                 trySend(batteryPct)
             }
@@ -33,7 +36,7 @@ class BatteryMonitor @Inject constructor(
                 if (intent?.action == Intent.ACTION_BATTERY_CHANGED) {
                     val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
                     val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
-                    if (level != -1 && scale != -1) {
+                    if (level != -1 && scale > 0) {
                         val batteryPct = (level * 100 / scale.toFloat()).toInt()
                         trySend(batteryPct)
                     }
@@ -41,18 +44,30 @@ class BatteryMonitor @Inject constructor(
             }
         }
 
-        context.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val registered = runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            true
+        }.getOrDefault(false)
 
         awaitClose {
-            context.unregisterReceiver(receiver)
+            if (registered) {
+                runCatching { context.unregisterReceiver(receiver) }
+            }
         }
     }
-    
+
     fun getCurrentBatteryLevel(): Int {
-        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return 0
+        val intent = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull() ?: return 0
         val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
-        if (level == -1 || scale == -1) return 0
+        if (level == -1 || scale <= 0) return 0
         return (level * 100 / scale.toFloat()).toInt()
     }
 }

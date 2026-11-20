@@ -47,10 +47,23 @@ class MessagesRepository @Inject constructor(
         }
 
     init {
+        val responderFlow = responderAuthManager?.session
+            ?: MutableStateFlow(com.echonet.app.data.local.identity.ResponderSession())
+
         scope.launch {
-            threadDao.getAllThreads().collect { entities ->
-                val threads = entities.map { entity ->
+            combine(
+                threadDao.getAllThreads(),
+                messageDao.getRecentMessages(200),
+                responderFlow
+            ) { entities, _, session ->
+                entities to session.isVerifiedRescueTeam
+            }.collect { (entities, isRescueTeam) ->
+                val threads = entities.mapNotNull { entity ->
+                    if (entity.id == "emergency_sos") return@mapNotNull null
                     val lastMsg = getLastMessage(entity.id)
+                    if (isRescueTeam && entity.name.startsWith("SOS:") && (lastMsg == null || lastMsg.type == MessageType.SOS)) {
+                        return@mapNotNull null
+                    }
                     entity.toMessageThread(lastMsg)
                 }
                 _state.update {

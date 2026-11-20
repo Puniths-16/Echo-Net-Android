@@ -5,11 +5,13 @@ import com.echonet.app.data.local.ai.AiMode
 import com.echonet.app.data.local.ai.AiRuntimeGuard
 import com.echonet.app.data.local.ai.AiRuntimeLogger
 import com.echonet.app.data.local.ai.AiRuntimeManager
+import com.echonet.app.data.local.ai.DownloadState
 import com.echonet.app.data.local.ai.EmergencyFallbackEngine
 import com.echonet.app.data.local.ai.InstalledModel
 import com.echonet.app.data.local.ai.LlmInferenceService
 import com.echonet.app.data.local.ai.LlmState
 import com.echonet.app.data.local.ai.ModelRepository
+import com.echonet.app.data.local.ai.QWEN3_0_6B_MANIFEST
 import com.echonet.app.data.local.ai.ResponseSafetyFilter
 import com.echonet.app.data.local.ai.StartTriageEngine
 import com.echonet.app.data.local.ai.SystemPromptRouter
@@ -17,13 +19,16 @@ import com.echonet.app.data.local.ai.TriageAssessmentInput
 import com.echonet.app.data.local.ai.TriageCategory
 import com.echonet.app.data.local.db.dao.AiMessageDao
 import com.echonet.app.data.local.db.entity.AiMessageEntity
+import com.echonet.app.data.local.sensors.ConnectivityMonitor
 import com.echonet.app.ui.components.parseStreamingMarkdown
 import com.echonet.app.ui.screens.ai.AiAidViewModel
 import com.echonet.app.ui.screens.ai.RuntimeStatus
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
+import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -74,9 +79,11 @@ class AiAidViewModelAndModeSyncTest {
     private lateinit var safetyFilter: ResponseSafetyFilter
     private lateinit var runtimeGuard: AiRuntimeGuard
     private lateinit var runtimeLogger: AiRuntimeLogger
+    private lateinit var connectivityMonitor: ConnectivityMonitor
 
     private val runtimeStateFlow = MutableStateFlow<LlmState>(LlmState.NotLoaded)
     private val installedModelFlow = MutableStateFlow<InstalledModel?>(null)
+    private val downloadStateFlow = MutableStateFlow<DownloadState>(DownloadState.Idle)
     private val aiModeFlow = MutableStateFlow(AiMode.NORMAL)
 
     @Before
@@ -98,13 +105,16 @@ class AiAidViewModelAndModeSyncTest {
         safetyFilter = ResponseSafetyFilter()
         runtimeGuard = mockk(relaxed = true)
         runtimeLogger = mockk(relaxed = true)
+        connectivityMonitor = mockk(relaxed = true)
 
         every { runtimeManager.runtimeState } returns runtimeStateFlow
         every { runtimeManager.lastInitLog } returns MutableStateFlow("No GGUF model installed")
         every { runtimeManager.loadedModelPath } returns MutableStateFlow(null)
         every { runtimeManager.healthCheckPassed } returns MutableStateFlow(false)
         every { modelRepository.installedModel } returns installedModelFlow
+        every { modelRepository.downloadState } returns downloadStateFlow
         every { systemPromptRouter.currentMode } returns aiModeFlow
+        every { connectivityMonitor.isNetworkAvailable() } returns false
     }
 
     @After
@@ -122,7 +132,8 @@ class AiAidViewModelAndModeSyncTest {
         systemPromptRouter = systemPromptRouter,
         safetyFilter = safetyFilter,
         runtimeGuard = runtimeGuard,
-        runtimeLogger = runtimeLogger
+        runtimeLogger = runtimeLogger,
+        connectivityMonitor = connectivityMonitor
     )
 
     @Test
@@ -137,8 +148,8 @@ class AiAidViewModelAndModeSyncTest {
         assertEquals(2, msgs.size)
         // Newest message at index 0 (reverseLayout = true)
         assertEquals("assistant", msgs[0].role)
-        assertTrue(msgs[0].content.contains("not imported yet"))
-        assertTrue(msgs[0].content.contains("Verified Offline Emergency Triage"))
+        assertTrue(msgs[0].content.contains("not downloaded yet"))
+        assertTrue(msgs[0].content.contains("Verified Offline Emergency Guidance"))
         assertEquals("user", msgs[1].role)
         assertEquals("hello can you help me", msgs[1].content)
         assertEquals(RuntimeStatus.NO_MODEL, viewModel.runtimeStatus.value)
@@ -360,6 +371,19 @@ class AiAidViewModelAndModeSyncTest {
         assertEquals("assistant", msgs[0].role)
         assertTrue(msgs[0].stepCard == null)
         assertEquals("NO GGUF → TRIAGE READY", viewModel.lastRoute.value)
+    }
+
+    @Test
+    fun startAndCancelHuggingFaceDownloadDelegateToModelRepository() = runTest {
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+
+        viewModel.startHuggingFaceDownload()
+        advanceUntilIdle()
+        coVerify(exactly = 1) { modelRepository.installModel(QWEN3_0_6B_MANIFEST) }
+
+        viewModel.cancelHuggingFaceDownload()
+        verify(exactly = 1) { modelRepository.cancelDownload() }
     }
 
     @Test

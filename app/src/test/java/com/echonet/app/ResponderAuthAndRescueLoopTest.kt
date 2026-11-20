@@ -204,7 +204,7 @@ class ResponderAuthAndRescueLoopTest {
         responderEngine.registerPeerNodeId("192.168.49.1", "citizen-node-1")
 
         val emittedEvents = mutableListOf<RescueMeshEvent>()
-        val job = launch {
+        val job = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             citizenEngine.rescueEvents.first {
                 emittedEvents.add(it)
                 it is RescueMeshEvent.VerifiedRescueAck
@@ -216,7 +216,7 @@ class ResponderAuthAndRescueLoopTest {
         val ackWirePacket = responderTransport.sentPackets.last().second
 
         citizenEngine.onPacketReceived(ackWirePacket)
-        job.join()
+        kotlinx.coroutines.withTimeout(5_000L) { job.join() }
 
         assertEquals(PacketStatus.ACKNOWLEDGED, dtnDao.getById(sosId)?.status)
         assertTrue(logDao.logs.any { it.eventType == "RESCUE_ACK_VERIFIED" })

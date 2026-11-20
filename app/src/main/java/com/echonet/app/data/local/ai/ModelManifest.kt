@@ -144,5 +144,5 @@ val QWEN3_0_6B_MANIFEST = ModelManifest(
     minimumBackendVersion = 1,
     disasterModeOptimized = true,
     description = "Locked prototype offline model for natural-language assistance and non-critical conversational support.",
-    downloadUrl = ""
+    downloadUrl = "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf"
 )

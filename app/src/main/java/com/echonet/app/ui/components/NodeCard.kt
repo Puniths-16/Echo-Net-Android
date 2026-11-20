@@ -36,6 +36,7 @@ fun NodeCard(
     node: MeshNode,
     compact: Boolean = false,
     isRescueTeam: Boolean = false,
+    isPaired: Boolean = false,
     modifier: Modifier = Modifier,
     onConnectClick: (() -> Unit)? = null,
     onDisconnectClick: (() -> Unit)? = null,
@@ -94,19 +95,23 @@ fun NodeCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
                             text = node.name,
                             style = MaterialTheme.typography.titleMedium,
                             color = Foreground,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         if (isRescueTeam) {
                             Badge(text = "TEST RESCUE", color = RescueCyan)
                         } else if (node.isGateway) {
                             Badge(text = "GATEWAY", color = Signal)
+                        }
+                        if (isPaired) {
+                            Badge(text = "PAIRED", color = Accent)
                         }
                     }
                     if (!compact) {

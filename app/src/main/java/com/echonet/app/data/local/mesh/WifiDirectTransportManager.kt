@@ -56,6 +56,7 @@ open class WifiDirectTransportManager @Inject constructor(
     val transportState: StateFlow<TransportState> = _transportState.asStateFlow()
 
     private val connectedPeers = ConcurrentHashMap<String, PeerConnection>()
+    private val peerApprovalStates = ConcurrentHashMap<String, Boolean>()
 
     private var serverSocket: ServerSocket? = null
     private var serverJob: Job? = null
@@ -111,21 +112,29 @@ open class WifiDirectTransportManager @Inject constructor(
                     peerConn.receiveJob = receiveJob
 
                     connectedPeers[remoteIp] = peerConn
-                    _transportState.value = TransportState.READY
+                    val engine = getEngine()
+                    if (engine == null) {
+                        peerApprovalStates[remoteIp] = true
+                        _transportState.value = TransportState.READY
+                    } else {
+                        peerApprovalStates[remoteIp] = false
+                    }
 
                     researchLogDao.insert(
                         ResearchLogEntity(
                             eventType = "PEER_CONNECTED",
                             nodeId = remoteIp,
-                            details = "Group Owner accepted client connection from $remoteIp:$PORT"
+                            details = "Group Owner accepted client socket from $remoteIp:$PORT (awaiting consent)"
                         )
                     )
 
-                    // Initiate HELLO exchange with new peer
-                    scope.launch(Dispatchers.IO) {
-                        try {
-                            getEngine()?.sendHello(remoteIp)
-                        } catch (_: Exception) {}
+                    // Trigger app-level consent / HELLO negotiation
+                    if (engine != null) {
+                        scope.launch(Dispatchers.IO) {
+                            try {
+                                engine.onTransportSocketOpened(remoteIp)
+                            } catch (_: Exception) {}
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -176,22 +185,30 @@ open class WifiDirectTransportManager @Inject constructor(
                     peerConn.receiveJob = receiveJob
 
                     connectedPeers[remoteIp] = peerConn
-                    _transportState.value = TransportState.READY
+                    val engine = getEngine()
+                    if (engine == null) {
+                        peerApprovalStates[remoteIp] = true
+                        _transportState.value = TransportState.READY
+                    } else {
+                        peerApprovalStates[remoteIp] = false
+                    }
                     connected = true
 
                     researchLogDao.insert(
                         ResearchLogEntity(
                             eventType = "PEER_CONNECTED",
                             nodeId = remoteIp,
-                            details = "Group Client connected to Group Owner at $remoteIp:$PORT on attempt $attempts"
+                            details = "Group Client connected to Group Owner at $remoteIp:$PORT on attempt $attempts (awaiting consent)"
                         )
                     )
 
-                    // Initiate HELLO exchange with Group Owner
-                    scope.launch(Dispatchers.IO) {
-                        try {
-                            getEngine()?.sendHello(remoteIp)
-                        } catch (_: Exception) {}
+                    // Trigger app-level consent / HELLO negotiation
+                    if (engine != null) {
+                        scope.launch(Dispatchers.IO) {
+                            try {
+                                engine.onTransportSocketOpened(remoteIp)
+                            } catch (_: Exception) {}
+                        }
                     }
                 } catch (e: Exception) {
                     lastException = e
@@ -275,20 +292,52 @@ open class WifiDirectTransportManager @Inject constructor(
         }
     }
 
+    fun approvePeerSocket(peerIp: String) {
+        if (connectedPeers.containsKey(peerIp)) {
+            peerApprovalStates[peerIp] = true
+            _transportState.value = TransportState.READY
+        } else {
+            peerApprovalStates[peerIp] = true
+        }
+    }
+
+    fun isPeerApproved(peerIp: String): Boolean = peerApprovalStates[peerIp] == true
+
+    fun disconnectPeerIp(peerIp: String) {
+        peerApprovalStates.remove(peerIp)
+        val removed = connectedPeers.remove(peerIp)
+        removed?.receiveJob?.cancel()
+        try { removed?.socket?.close() } catch (_: Exception) {}
+        if (removed != null) {
+            getEngine()?.unregisterPeer(peerIp)
+        }
+        if (connectedPeers.isEmpty() && _transportState.value != TransportState.DISCONNECTED) {
+            _transportState.value = TransportState.DISCONNECTED
+        }
+    }
+
+    /**
+     * Transmits pre-session consent control packets (CONNECT_REQUEST / CONNECT_ACCEPT / CONNECT_REJECT)
+     * before a socket is promoted to READY/approved.
+     */
+    open suspend fun sendControlPacketToPeer(peerIp: String, packet: DTNPacket): Boolean {
+        return sendPacketToPeer(peerIp, packet)
+    }
+
     /**
      * Sends a DTNPacket. If the peer IP for the destination node is known, targets that peer.
-     * Otherwise targets the first available connected peer.
+     * Otherwise targets the first approved connected peer.
      */
     suspend fun sendPacket(packet: DTNPacket): Boolean {
         if (_transportState.value != TransportState.READY || connectedPeers.isEmpty()) {
             return false
         }
         val targetIp = getEngine()?.getPeerIpForNode(packet.destinationNodeId)
-        if (targetIp != null && connectedPeers.containsKey(targetIp)) {
+        if (targetIp != null && connectedPeers.containsKey(targetIp) && isPeerApproved(targetIp)) {
             return sendPacketToPeer(targetIp, packet)
         }
-        val firstPeerIp = connectedPeers.keys.firstOrNull() ?: return false
-        return sendPacketToPeer(firstPeerIp, packet)
+        val firstApprovedIp = connectedPeers.keys.firstOrNull { isPeerApproved(it) } ?: return false
+        return sendPacketToPeer(firstApprovedIp, packet)
     }
 
     private suspend fun startReceiveLoop(socket: Socket, peerIp: String, peerConnection: PeerConnection) {
@@ -313,6 +362,35 @@ open class WifiDirectTransportManager @Inject constructor(
                         ResearchLogEntity(
                             eventType = "PACKET_DROPPED",
                             details = "Serialization rejection from $peerIp: ${e.message}"
+                        )
+                    )
+                    continue
+                }
+
+                // Pre-session consent handshake packets (must NEVER enter DTN queue)
+                when (packet.messageType) {
+                    PacketForwardingEngine.MESSAGE_TYPE_CONNECT_REQUEST -> {
+                        getEngine()?.onConnectionRequestReceived(peerIp, packet.sourceNodeId, packet.payload)
+                        continue
+                    }
+                    PacketForwardingEngine.MESSAGE_TYPE_CONNECT_ACCEPT -> {
+                        getEngine()?.onConnectionAcceptedReceived(peerIp, packet.sourceNodeId, packet.payload)
+                        continue
+                    }
+                    PacketForwardingEngine.MESSAGE_TYPE_CONNECT_REJECT -> {
+                        getEngine()?.onConnectionRejectedReceived(peerIp, packet.sourceNodeId, packet.payload)
+                        continue
+                    }
+                }
+
+                // Gate HELLO & DTN traffic until mutual consent completes
+                if (!isPeerApproved(peerIp)) {
+                    researchLogDao.insert(
+                        ResearchLogEntity(
+                            eventType = "UNAPPROVED_PEER_PACKET_DROPPED",
+                            packetId = packet.packetId,
+                            nodeId = packet.sourceNodeId,
+                            details = "Dropped ${packet.messageType} from unapproved peer $peerIp"
                         )
                     )
                     continue
@@ -410,6 +488,7 @@ open class WifiDirectTransportManager @Inject constructor(
                 socket.close()
             } catch (_: Exception) {}
 
+            peerApprovalStates.remove(peerIp)
             val wasRemoved = connectedPeers.remove(peerIp, peerConnection)
             if (wasRemoved) {
                 getEngine()?.unregisterPeer(peerIp)
@@ -424,7 +503,7 @@ open class WifiDirectTransportManager @Inject constructor(
                     )
                 )
 
-                if (connectedPeers.isEmpty() && _transportState.value == TransportState.READY) {
+                if (connectedPeers.isEmpty() && _transportState.value != TransportState.DISCONNECTED) {
                     _transportState.value = TransportState.DISCONNECTED
                     researchLogDao.insert(
                         ResearchLogEntity(
@@ -447,6 +526,7 @@ open class WifiDirectTransportManager @Inject constructor(
         clientJob = null
 
         for ((peerIp, peer) in connectedPeers) {
+            peerApprovalStates.remove(peerIp)
             peer.receiveJob?.cancel()
             try {
                 peer.socket.close()
@@ -454,6 +534,7 @@ open class WifiDirectTransportManager @Inject constructor(
             getEngine()?.unregisterPeer(peerIp)
         }
         connectedPeers.clear()
+        peerApprovalStates.clear()
 
         try {
             serverSocket?.close()
@@ -481,11 +562,13 @@ open class WifiDirectTransportManager @Inject constructor(
     internal fun registerPeerForTesting(peerIp: String, socket: Socket, receiveJob: Job): PeerConnection {
         val conn = PeerConnection(socket, receiveJob, peerIp)
         connectedPeers[peerIp] = conn
+        peerApprovalStates[peerIp] = true
         _transportState.value = TransportState.READY
         return conn
     }
 
     internal fun removePeerForTesting(peerIp: String) {
+        peerApprovalStates.remove(peerIp)
         val peer = connectedPeers.remove(peerIp)
         peer?.receiveJob?.cancel()
         try { peer?.socket?.close() } catch (_: Exception) {}

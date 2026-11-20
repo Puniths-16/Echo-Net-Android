@@ -164,6 +164,8 @@ class BleSubsystemTest {
         try {
             var capturedIncludeName = true
             var capturedIncludeTxPower = true
+            var capturedMfgId: Int? = null
+            var capturedMfgBytes: ByteArray? = null
             every { anyConstructed<AdvertiseData.Builder>().setIncludeDeviceName(any()) } answers {
                 capturedIncludeName = firstArg()
                 self as AdvertiseData.Builder
@@ -174,6 +176,11 @@ class BleSubsystemTest {
             }
             every { anyConstructed<AdvertiseData.Builder>().addServiceUuid(any()) } answers { self as AdvertiseData.Builder }
             every { anyConstructed<AdvertiseData.Builder>().addServiceData(any(), any()) } answers { self as AdvertiseData.Builder }
+            every { anyConstructed<AdvertiseData.Builder>().addManufacturerData(any(), any()) } answers {
+                capturedMfgId = firstArg()
+                capturedMfgBytes = secondArg()
+                self as AdvertiseData.Builder
+            }
             every { anyConstructed<AdvertiseData.Builder>().build() } answers {
                 val d = mockk<AdvertiseData>()
                 every { d.includeDeviceName } returns capturedIncludeName
@@ -191,7 +198,9 @@ class BleSubsystemTest {
             assertFalse(advData.includeTxPowerLevel)
 
             val scanResp = BleAdvertiserManager.buildScanResponse("Crisis-Node-Alpha")
-            assertTrue(scanResp.includeDeviceName)
+            assertFalse(scanResp.includeDeviceName)
+            assertEquals(BleBeaconPayload.ECHO_NET_MANUFACTURER_ID, capturedMfgId)
+            assertEquals("Crisis-Node-Alpha", BleBeaconPayload.parseScanResponseName(capturedMfgBytes))
         } finally {
             unmockkConstructor(AdvertiseData.Builder::class)
         }
@@ -225,17 +234,28 @@ class BleSubsystemTest {
         )
 
         assertEquals("1A2B3C4D", node.id)
-        assertEquals("Node-1A2B3C4D", node.name)
+        assertEquals("ECHO-1A2B3C4D", node.name)
         assertEquals(-68, node.signalStrength)
         assertEquals(0.0, node.distance, 0.001) // Truthful: distance is unmeasured
         assertEquals(1, node.hopCount) // 1-hop BLE neighbor
-        assertEquals(NodeRole.RELAY, node.role)
+        assertEquals(NodeRole.GATEWAY, node.role)
         assertTrue(node.isGateway)
         assertTrue(node.capabilities.contains("WIFI_DIRECT"))
         assertTrue(node.capabilities.contains("RELAY"))
         assertTrue(node.capabilities.contains("GATEWAY"))
         assertEquals(NodeState.DISCOVERED, node.state)
         assertEquals(timestamp, node.lastSeen)
+
+        val relayOnlyNode = BleDiscoveryManager.buildOrUpdateBleNode(
+            existing = null,
+            shortId = "5E6F7A8B",
+            deviceAddress = "02:00:00:44:55:66",
+            rssi = -72,
+            capabilities = BleCapabilities(wifiDirect = true, relay = true, gateway = false),
+            timestamp = timestamp
+        )
+        assertEquals(NodeRole.RELAY, relayOnlyNode.role)
+        assertFalse(relayOnlyNode.isGateway)
     }
 
     @Test

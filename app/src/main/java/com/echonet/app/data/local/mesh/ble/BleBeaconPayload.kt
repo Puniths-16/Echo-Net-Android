@@ -70,8 +70,42 @@ data class BleBeaconPayload(
 
     companion object {
         const val PROTOCOL_VERSION: Byte = 0x01
+        const val SCAN_RESPONSE_NAME_VERSION: Byte = 0x01
+        const val ECHO_NET_MANUFACTURER_ID: Int = 0xEC00
+        private const val MAX_SCAN_NAME_UTF8_BYTES = 24
         val ECHO_NET_SERVICE_UUID: UUID = UUID.fromString("0000EC00-0000-1000-8000-00805F9B34FB")
         val ECHO_NET_PARCEL_UUID: ParcelUuid = ParcelUuid(ECHO_NET_SERVICE_UUID)
+
+        fun encodeScanResponseName(nodeName: String): ByteArray {
+            val clean = nodeName.trim()
+            if (clean.isEmpty()) return byteArrayOf(SCAN_RESPONSE_NAME_VERSION)
+            val fullBytes = clean.toByteArray(Charsets.UTF_8)
+            val boundedBytes = if (fullBytes.size <= MAX_SCAN_NAME_UTF8_BYTES) {
+                fullBytes
+            } else {
+                // Trim cleanly on character boundary
+                val builder = StringBuilder()
+                var usedBytes = 0
+                for (ch in clean) {
+                    val chBytes = ch.toString().toByteArray(Charsets.UTF_8).size
+                    if (usedBytes + chBytes > MAX_SCAN_NAME_UTF8_BYTES) break
+                    builder.append(ch)
+                    usedBytes += chBytes
+                }
+                builder.toString().toByteArray(Charsets.UTF_8)
+            }
+            val result = ByteArray(1 + boundedBytes.size)
+            result[0] = SCAN_RESPONSE_NAME_VERSION
+            System.arraycopy(boundedBytes, 0, result, 1, boundedBytes.size)
+            return result
+        }
+
+        fun parseScanResponseName(bytes: ByteArray?): String? {
+            if (bytes == null || bytes.size < 2) return null
+            if (bytes[0] != SCAN_RESPONSE_NAME_VERSION) return null
+            val decoded = String(bytes, 1, bytes.size - 1, Charsets.UTF_8).trim()
+            return decoded.takeIf { it.isNotBlank() }
+        }
 
         fun parse(bytes: ByteArray?): BleBeaconPayload? {
             if (bytes == null || bytes.size < 6) return null

@@ -298,7 +298,7 @@ private fun NodeNameStep(
             onValueChange = onNameChange,
             modifier = Modifier.fillMaxWidth(),
             label = { Text("Node Name", color = MutedForeground) },
-            placeholder = { Text("e.g. ALPHA, RESCUE-1", color = MutedForeground.copy(alpha = 0.5f)) },
+            placeholder = { Text("e.g. Alpha 1, Rescue Team", color = MutedForeground.copy(alpha = 0.5f)) },
             singleLine = true,
             isError = errorText != null,
             colors = OutlinedTextFieldDefaults.colors(
@@ -313,13 +313,13 @@ private fun NodeNameStep(
             ),
             shape = RoundedCornerShape(16.dp),
             keyboardOptions = KeyboardOptions(
-                capitalization = KeyboardCapitalization.Characters,
+                capitalization = KeyboardCapitalization.Words,
                 imeAction = ImeAction.Done
             ),
             keyboardActions = KeyboardActions(onDone = { if (isValid) onNext() }),
             trailingIcon = {
                 Text(
-                    "${nodeName.length}/12",
+                    "${nodeName.length}/16",
                     style = MaterialTheme.typography.labelSmall,
                     color = if (errorText != null) Crisis else MutedForeground
                 )
@@ -332,7 +332,7 @@ private fun NodeNameStep(
             Text(errorText, style = MaterialTheme.typography.labelSmall, color = Crisis)
         } else {
             Text(
-                "Use A-Z, 0-9, hyphen. Min 3 chars. e.g. ALPHA-1",
+                "Shown in Nearby Scan on other phones (3–16 chars).",
                 style = MaterialTheme.typography.labelSmall,
                 color = MutedForeground.copy(alpha = 0.7f)
             )

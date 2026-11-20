@@ -45,6 +45,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.echonet.app.data.local.ai.AiMode
+import com.echonet.app.data.local.ai.DownloadState
 import com.echonet.app.data.local.ai.LlmState
 import com.echonet.app.data.local.ai.StepCardState
 import com.echonet.app.ui.components.Badge
@@ -64,12 +65,14 @@ private data class QuickEmergencyChip(
 
 @Composable
 fun AiAidScreen(
+    isRescueTeam: Boolean = false,
     onNavigateToModels: () -> Unit = {},
     onEscalateToSos: () -> Unit = {},
     viewModel: AiAidViewModel = hiltViewModel()
 ) {
     val messages by viewModel.messages.collectAsState()
     val llmState by viewModel.llmState.collectAsState()
+    val downloadState by viewModel.downloadState.collectAsState()
     val aiMode by viewModel.aiMode.collectAsState()
     val isGenerating by viewModel.isGenerating.collectAsState()
     val runtimeStatus by viewModel.runtimeStatus.collectAsState()
@@ -131,7 +134,10 @@ fun AiAidScreen(
         label = "ai_bottom_clearance"
     )
 
-    GlassyBackdrop(isCrisis = aiMode == AiMode.DISASTER) {
+    GlassyBackdrop(
+        isCrisis = aiMode == AiMode.DISASTER,
+        isRescueVerified = isRescueTeam
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -271,7 +277,7 @@ fun AiAidScreen(
                                 is LlmState.WarmingUp -> "WARMING UP..."
                                 is LlmState.Loading -> "LOADING (${((llmState as LlmState.Loading).progress * 100).toInt()}%)"
                                 is LlmState.Error -> "ERROR: ${(llmState as LlmState.Error).message.take(70)}"
-                                is LlmState.NotLoaded -> "NOT IMPORTED (Use AI Model Settings)"
+                                is LlmState.NotLoaded -> "NOT DOWNLOADED (Tap Download or Settings)"
                             },
                             runtimeColor
                         )
@@ -282,16 +288,16 @@ fun AiAidScreen(
                         if (llmState !is LlmState.Ready) {
                             Spacer(modifier = Modifier.height(6.dp))
                             OutlinedButton(
-                                onClick = onNavigateToModels,
+                                onClick = { viewModel.startHuggingFaceDownload() },
                                 border = BorderStroke(1.dp, Accent),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
                             ) {
-                                Icon(Icons.Outlined.UploadFile, contentDescription = null, tint = Accent, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Outlined.CloudDownload, contentDescription = null, tint = Accent, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Import Qwen3-0.6B .gguf Model", color = Accent)
+                                Text("Download Qwen3-0.6B (Hugging Face)", color = Accent)
                             }
                         }
                     }
@@ -345,15 +351,84 @@ fun AiAidScreen(
                                     textAlign = TextAlign.Center
                                 )
                                 if (llmState !is LlmState.Ready) {
-                                    OutlinedButton(
-                                        onClick = onNavigateToModels,
-                                        border = BorderStroke(1.dp, Accent.copy(alpha = 0.6f)),
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.heightIn(min = 48.dp)
-                                    ) {
-                                        Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = Accent, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Import .gguf for Chat", color = Accent)
+                                    when (val dl = downloadState) {
+                                        is DownloadState.Queued,
+                                        is DownloadState.Downloading,
+                                        is DownloadState.Verifying,
+                                        is DownloadState.Activating -> {
+                                            val label = when (dl) {
+                                                is DownloadState.Queued -> "Connecting to Hugging Face..."
+                                                is DownloadState.Downloading -> "Downloading Qwen3-0.6B (${(dl.progress * 100).toInt()}%)..."
+                                                is DownloadState.Verifying -> "Verifying GGUF checksum..."
+                                                is DownloadState.Activating -> "Activating local model..."
+                                                else -> "Preparing model..."
+                                            }
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = Signal,
+                                                textAlign = TextAlign.Center
+                                            )
+                                            if (dl is DownloadState.Downloading) {
+                                                LinearProgressIndicator(
+                                                    progress = { dl.progress },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(6.dp)
+                                                        .clip(RoundedCornerShape(3.dp)),
+                                                    color = Accent,
+                                                    trackColor = CardElevated
+                                                )
+                                            } else {
+                                                LinearProgressIndicator(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(6.dp)
+                                                        .clip(RoundedCornerShape(3.dp)),
+                                                    color = Signal,
+                                                    trackColor = CardElevated
+                                                )
+                                            }
+                                            if (dl is DownloadState.Queued || dl is DownloadState.Downloading) {
+                                                TextButton(
+                                                    onClick = { viewModel.cancelHuggingFaceDownload() },
+                                                    modifier = Modifier.heightIn(min = 48.dp)
+                                                ) {
+                                                    Text("Cancel Download", color = Crisis)
+                                                }
+                                            }
+                                        }
+                                        else -> {
+                                            Button(
+                                                onClick = { viewModel.startHuggingFaceDownload() },
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = Accent,
+                                                    contentColor = Background
+                                                ),
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("ai_aid_download_hf_button")
+                                            ) {
+                                                Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Download Qwen3-0.6B (~484 MB)", fontWeight = FontWeight.Bold)
+                                            }
+                                            OutlinedButton(
+                                                onClick = onNavigateToModels,
+                                                border = BorderStroke(1.dp, Border.copy(alpha = 0.65f)),
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("ai_aid_open_models_button")
+                                            ) {
+                                                Icon(Icons.Outlined.Settings, contentDescription = null, tint = Foreground, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Model Settings / Local .gguf", color = Foreground)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -422,6 +497,7 @@ fun AiAidScreen(
                                             StepGuidanceCard(
                                                 messageId = msg.id,
                                                 card = card,
+                                                isRescueTeam = isRescueTeam,
                                                 onPreviousStep = { viewModel.previousCardStep(msg.id) },
                                                 onNextStep = { viewModel.nextCardStep(msg.id) },
                                                 onRestart = { viewModel.restartCardSteps(msg.id) },
@@ -621,6 +697,7 @@ fun AiAidScreen(
 private fun StepGuidanceCard(
     messageId: String,
     card: StepCardState,
+    isRescueTeam: Boolean,
     onPreviousStep: () -> Unit,
     onNextStep: () -> Unit,
     onRestart: () -> Unit,
@@ -858,14 +935,17 @@ private fun StepGuidanceCard(
                 }
             }
 
-            // Escalate to SOS Action
+            // Escalate to SOS / Rescue Dispatch Action
             OutlinedButton(
                 onClick = onEscalateToSos,
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, Crisis.copy(alpha = 0.72f)),
+                border = BorderStroke(
+                    1.dp,
+                    (if (isRescueTeam) RescueCyan else Crisis).copy(alpha = 0.72f)
+                ),
                 colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = Crisis.copy(alpha = 0.14f),
-                    contentColor = Crisis
+                    containerColor = (if (isRescueTeam) RescueCyan else Crisis).copy(alpha = 0.14f),
+                    contentColor = if (isRescueTeam) RescueCyan else Crisis
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -873,15 +953,15 @@ private fun StepGuidanceCard(
                     .testTag("step_escalate_sos_button_$messageId")
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Warning,
+                    imageVector = if (isRescueTeam) Icons.Outlined.LocalPolice else Icons.Outlined.Warning,
                     contentDescription = null,
-                    tint = Crisis,
+                    tint = if (isRescueTeam) RescueCyan else Crisis,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Escalate to SOS",
-                    color = Crisis,
+                    text = if (isRescueTeam) "Open Rescue Dispatch" else "Escalate to SOS",
+                    color = if (isRescueTeam) RescueCyan else Crisis,
                     fontWeight = FontWeight.Bold
                 )
             }

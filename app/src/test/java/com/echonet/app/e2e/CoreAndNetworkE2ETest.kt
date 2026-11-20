@@ -293,9 +293,9 @@ class CoreAndNetworkE2ETest {
     }
 
     @Test
-    fun testF3_T1_02_NodeNameNormalizedToUppercase() = runBlocking {
+    fun testF3_T1_02_NodeNamePreservesExactStartupName() = runBlocking {
         val identity = localIdentityManager.initializeIdentity("phone-charlie")
-        assertEquals("PHONE-CHARLIE", identity.nodeName)
+        assertEquals("phone-charlie", identity.nodeName)
     }
 
     @Test
@@ -349,7 +349,7 @@ class CoreAndNetworkE2ETest {
     @Test
     fun testF3_T2_08_Boundary_NodeNameWithUnicodeAndSpecialCharacters() = runBlocking {
         val identity = localIdentityManager.initializeIdentity("Node-Alpha-Rescue#1")
-        assertTrue(identity.nodeName.contains("NODE-ALPHA-RESCUE#1"))
+        assertTrue(identity.nodeName.contains("Node-Alpha-Rescue#1"))
     }
 
     @Test
@@ -422,7 +422,7 @@ class CoreAndNetworkE2ETest {
     fun testF4_T1_05_ConsecutiveInitializationsReturnStableOrIdempotentKey() = runBlocking {
         localIdentityManager.initializeIdentity("Node-Initial")
         val second = localIdentityManager.initializeIdentity("Node-Second")
-        assertEquals("NODE-SECOND", second.nodeName)
+        assertEquals("Node-Second", second.nodeName)
         assertTrue(second.publicKey.isNotEmpty())
     }
 
@@ -1522,7 +1522,7 @@ class CoreAndNetworkE2ETest {
         forwardingEngine.sendHello("192.168.49.2", "BROADCAST")
         val sent = transportManager.lastSentPacket!!
         val hello = gson.fromJson(sent.payload, HelloPayload::class.java)
-        assertEquals("NODE-ALPHA", hello.nodeName)
+        assertEquals("Node-Alpha", hello.nodeName)
         assertTrue(hello.publicKey.isNotEmpty())
         assertTrue(hello.capabilities.isNotEmpty())
     }

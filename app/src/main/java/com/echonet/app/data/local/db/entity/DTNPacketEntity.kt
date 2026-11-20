@@ -34,7 +34,18 @@ data class DTNPacketEntity(
 }
 
 fun DTNPacket.toEntity(status: PacketStatus = this.status): DTNPacketEntity {
-    val ttlMs = if (ttl < 10_000_000L) ttl * 1000L else ttl
+    val rawTtlMs = if (ttl < 10_000_000L) ttl * 1000L else ttl
+    val isSos = messageType == com.echonet.app.data.local.mesh.PacketForwardingEngine.MESSAGE_TYPE_SOS
+    val effectiveTtlSeconds = if (isSos && ttl > 0L) {
+        minOf(ttl, com.echonet.app.data.local.mesh.PacketForwardingEngine.SOS_TTL_SECONDS)
+    } else {
+        ttl
+    }
+    val effectiveTtlMs = if (isSos && rawTtlMs > 0L) {
+        minOf(rawTtlMs, com.echonet.app.data.local.mesh.PacketForwardingEngine.SOS_TTL_MS)
+    } else {
+        rawTtlMs
+    }
     return DTNPacketEntity(
         packetId = packetId,
         sourceNodeId = sourceNodeId,
@@ -42,8 +53,8 @@ fun DTNPacket.toEntity(status: PacketStatus = this.status): DTNPacketEntity {
         messageType = messageType,
         priority = priority,
         createdAt = createdAt,
-        ttl = ttl,
-        expiresAt = createdAt + ttlMs,
+        ttl = effectiveTtlSeconds,
+        expiresAt = createdAt + effectiveTtlMs,
         hopCount = hopCount,
         maxHopCount = maxHopCount,
         ackRequired = ackRequired,

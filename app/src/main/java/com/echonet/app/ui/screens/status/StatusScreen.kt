@@ -558,6 +558,7 @@ fun StatusScreen(
                     NodeCard(
                         node = node,
                         isRescueTeam = node.isRescueTeam,
+                        isPaired = node.id in state.pairedPeerIds,
                         onConnectClick = { viewModel.connectToPeer(node.id) },
                         onDisconnectClick = { viewModel.disconnectPeer() },
                         onMessageClick = {
@@ -567,7 +568,7 @@ fun StatusScreen(
                 }
             }
 
-            // Gateway Toggle
+            // Priority Relay / Gateway Preference Toggle
             item {
                 EchoNetCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
@@ -576,9 +577,13 @@ fun StatusScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Relay Gateway Preference", style = MaterialTheme.typography.titleMedium, color = Foreground)
+                            Text("Priority Relay / Gateway Mode", style = MaterialTheme.typography.titleMedium, color = Foreground)
                             Text(
-                                text = if (state.isGateway) "Advertising gateway capability to peers" else "Standard peer relay mode",
+                                text = if (state.isGateway) {
+                                    "Advertising CAP_GATEWAY (+30 mesh relay priority to nearby peers)"
+                                } else {
+                                    "Standard relay mode (+5/+20 peer priority; bridge OFF)"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (state.isGateway) Signal else MutedForeground
                             )
@@ -586,6 +591,7 @@ fun StatusScreen(
                         Switch(
                             checked = state.isGateway,
                             onCheckedChange = { viewModel.toggleGateway() },
+                            modifier = Modifier.testTag("relay_gateway_switch"),
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Foreground,
                                 checkedTrackColor = Signal,

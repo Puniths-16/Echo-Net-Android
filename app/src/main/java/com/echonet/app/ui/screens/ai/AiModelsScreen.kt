@@ -45,7 +45,8 @@ fun AiModelsScreen(
     val availableStorageMb by viewModel.availableStorageMb.collectAsState()
     val showReplaceDialog by viewModel.showReplaceDialog.collectAsState()
 
-    val isImporting = downloadState is DownloadState.Downloading ||
+    val isImporting = downloadState is DownloadState.Queued ||
+        downloadState is DownloadState.Downloading ||
         downloadState is DownloadState.Verifying ||
         downloadState is DownloadState.Activating
 
@@ -332,10 +333,10 @@ fun AiModelsScreen(
                                         modifier = Modifier.size(32.dp)
                                     )
                                     Spacer(modifier = Modifier.height(8.dp))
-                                    Text("No GGUF Model Imported", style = MaterialTheme.typography.titleMedium, color = Foreground)
+                                    Text("No GGUF Model Downloaded", style = MaterialTheme.typography.titleMedium, color = Foreground)
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        "Deterministic START Triage & all 12 verified protocols remain 100% active without an LLM.",
+                                        "Offline emergency step cards & START Triage remain 100% active. Download Qwen3-0.6B from Hugging Face for natural-language AI chat.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = Accent
                                     )
@@ -344,33 +345,52 @@ fun AiModelsScreen(
 
                             Spacer(modifier = Modifier.height(14.dp))
                             Button(
-                                onClick = { ggufPickerLauncher.launch(arrayOf("*/*")) },
+                                onClick = { viewModel.downloadFromHuggingFace() },
                                 enabled = !isImporting,
                                 colors = ButtonDefaults.buttonColors(containerColor = Accent),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
-                                    .testTag("import_gguf_button")
+                                    .testTag("download_hf_model_button")
                             ) {
-                                Icon(Icons.Outlined.UploadFile, contentDescription = null, tint = Background, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Outlined.CloudDownload, contentDescription = null, tint = Background, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Import .gguf Model File", color = Background, fontWeight = FontWeight.Bold)
+                                Text("Download Qwen3-0.6B (~484 MB)", color = Background, fontWeight = FontWeight.Bold)
                             }
                             Spacer(modifier = Modifier.height(8.dp))
-                            OutlinedButton(
-                                onClick = { viewModel.scanSideloadedModels() },
-                                enabled = !isImporting,
-                                border = BorderStroke(1.dp, Signal.copy(alpha = 0.65f)),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("scan_sideload_button")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Outlined.Search, contentDescription = null, tint = Signal, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Scan /sdcard/Download/ for GGUF", color = Foreground)
+                                OutlinedButton(
+                                    onClick = { ggufPickerLauncher.launch(arrayOf("*/*")) },
+                                    enabled = !isImporting,
+                                    border = BorderStroke(1.dp, Border.copy(alpha = 0.7f)),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("import_gguf_button")
+                                ) {
+                                    Icon(Icons.Outlined.UploadFile, contentDescription = null, tint = Foreground, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Local .gguf", color = Foreground, maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = { viewModel.scanSideloadedModels() },
+                                    enabled = !isImporting,
+                                    border = BorderStroke(1.dp, Signal.copy(alpha = 0.65f)),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("scan_sideload_button")
+                                ) {
+                                    Icon(Icons.Outlined.Search, contentDescription = null, tint = Signal, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Scan Device", color = Foreground, maxLines = 1)
+                                }
                             }
                         }
                     }
@@ -390,18 +410,39 @@ fun AiModelsScreen(
                     ) {
                         Column {
                             val stateLabel = when (downloadState) {
-                                is DownloadState.Queued -> "Queued..."
-                                is DownloadState.Downloading -> "Importing GGUF Binary..."
+                                is DownloadState.Queued -> "Connecting to Hugging Face..."
+                                is DownloadState.Downloading -> "Downloading Qwen3-0.6B from Hugging Face..."
                                 is DownloadState.Paused -> "Paused"
                                 is DownloadState.Verifying -> "Computing SHA-256 Digest..."
                                 is DownloadState.Extracting -> "Preparing Storage..."
                                 is DownloadState.Activating -> "Activating llama.cpp Context..."
-                                is DownloadState.Failed -> "Import Unavailable"
+                                is DownloadState.Failed -> "Download / Import Unavailable"
                                 is DownloadState.Corrupted -> "Invalid GGUF File"
-                                is DownloadState.Cancelled -> "Cancelled"
+                                is DownloadState.Cancelled -> "Download Cancelled"
                                 else -> ""
                             }
-                            Text(stateLabel, style = MaterialTheme.typography.titleMedium, color = Foreground)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    stateLabel,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Foreground,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (downloadState is DownloadState.Downloading || downloadState is DownloadState.Queued) {
+                                    TextButton(
+                                        onClick = { viewModel.cancelDownload() },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("cancel_hf_download_button")
+                                    ) {
+                                        Text("Cancel", color = Crisis)
+                                    }
+                                }
+                            }
 
                             if (downloadState is DownloadState.Downloading) {
                                 val dl = downloadState as DownloadState.Downloading
@@ -421,6 +462,16 @@ fun AiModelsScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MutedForeground
                                 )
+                            }
+
+                            if (downloadState is DownloadState.Cancelled) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                TextButton(
+                                    onClick = { viewModel.resetDownloadState() },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Dismiss", color = MutedForeground)
+                                }
                             }
 
                             if (downloadState is DownloadState.Failed) {
@@ -452,7 +503,7 @@ fun AiModelsScreen(
                 }
             }
 
-            // Storage & Sideload Guide
+            // Storage & Hugging Face / Sideload Guide
             item {
                 EchoNetCard(contentPadding = PaddingValues(16.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -463,7 +514,7 @@ fun AiModelsScreen(
                             Text("${availableStorageMb} MB", style = MaterialTheme.typography.bodyMedium, color = Foreground, fontWeight = FontWeight.Bold)
                         }
                         Text(
-                            "Expected binary: qwen3-0.6b-q4_k_m.gguf (~484 MB, Apache 2.0, 64-bit ARM/x86_64). Place on device storage and choose 'Import .gguf Model File'.",
+                            "Primary source: Hugging Face (Qwen3-0.6B Q4_K_M GGUF, ~484 MB, Apache 2.0). Auto-downloads when online, or import an offline .gguf file locally.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MutedForeground
                         )

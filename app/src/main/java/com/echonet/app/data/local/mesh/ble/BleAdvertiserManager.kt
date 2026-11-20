@@ -193,7 +193,11 @@ class BleAdvertiserManager @Inject constructor(
 
         fun buildScanResponse(nodeName: String): AdvertiseData {
             return AdvertiseData.Builder()
-                .setIncludeDeviceName(true)
+                .setIncludeDeviceName(false)
+                .addManufacturerData(
+                    BleBeaconPayload.ECHO_NET_MANUFACTURER_ID,
+                    BleBeaconPayload.encodeScanResponseName(nodeName)
+                )
                 .build()
         }
 

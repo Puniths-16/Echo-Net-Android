@@ -12,7 +12,9 @@ import com.echonet.app.data.local.ai.InstalledModel
 import com.echonet.app.data.local.ai.LlmState
 import com.echonet.app.data.local.ai.ModelManifest
 import com.echonet.app.data.local.ai.ModelRepository
+import com.echonet.app.data.local.ai.QWEN3_0_6B_MANIFEST
 import com.echonet.app.data.local.ai.SystemPromptRouter
+import com.echonet.app.data.local.sensors.ConnectivityMonitor
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -27,7 +29,8 @@ class AiModelsViewModel @Inject constructor(
     private val modelRepository: ModelRepository,
     private val runtimeManager: AiRuntimeManager,
     private val systemPromptRouter: SystemPromptRouter,
-    private val application: Application
+    private val application: Application,
+    private val connectivityMonitor: ConnectivityMonitor
 ) : ViewModel() {
 
     /** Currently installed model. */
@@ -64,6 +67,23 @@ class AiModelsViewModel @Inject constructor(
         _availableModels.value = modelRepository.getAvailableModels()
         _recommendedModel.value = modelRepository.getDeviceRecommendation()
         updateStorageInfo()
+        maybeAutoDownloadFromHuggingFace()
+    }
+
+    private fun maybeAutoDownloadFromHuggingFace() {
+        val noModel = installedModel.value == null
+        val idle = downloadState.value is DownloadState.Idle
+        if (noModel && idle && _availableStorageMb.value >= 550L && connectivityMonitor.isNetworkAvailable()) {
+            performInstall(QWEN3_0_6B_MANIFEST)
+        }
+    }
+
+    fun downloadFromHuggingFace() {
+        installModel(QWEN3_0_6B_MANIFEST)
+    }
+
+    fun cancelDownload() {
+        modelRepository.cancelDownload()
     }
 
     fun installModel(manifest: ModelManifest) {
@@ -84,6 +104,14 @@ class AiModelsViewModel @Inject constructor(
     }
 
     private fun performInstall(manifest: ModelManifest) {
+        val current = downloadState.value
+        if (current is DownloadState.Downloading ||
+            current is DownloadState.Queued ||
+            current is DownloadState.Verifying ||
+            current is DownloadState.Activating
+        ) {
+            return
+        }
         viewModelScope.launch {
             modelRepository.installModel(manifest)
             updateStorageInfo()

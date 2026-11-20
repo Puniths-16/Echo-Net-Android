@@ -10,6 +10,7 @@ import com.echonet.app.data.model.DeviceIdentity
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -60,19 +61,26 @@ open class IdentityManager @Inject constructor(
     val identity: Flow<DeviceIdentity?> = flow {
         val ctx = context
         if (ctx != null) {
-            ctx.identityDataStore.data.collect { prefs ->
-                val deviceId = prefs[Keys.DEVICE_ID] ?: return@collect
-                val nodeName = prefs[Keys.NODE_NAME] ?: return@collect
-                val pubKeyB64 = prefs[Keys.PUBLIC_KEY] ?: return@collect
-                val createdAt = prefs[Keys.CREATED_AT] ?: System.currentTimeMillis()
+            ctx.identityDataStore.data
+                .catch { emit(emptyPreferences()) }
+                .collect { prefs ->
+                    val deviceId = prefs[Keys.DEVICE_ID]
+                    val nodeName = prefs[Keys.NODE_NAME]
+                    val pubKeyB64 = prefs[Keys.PUBLIC_KEY]
+                    if (deviceId == null || nodeName == null || pubKeyB64 == null) {
+                        emit(null)
+                        return@collect
+                    }
+                    val createdAt = prefs[Keys.CREATED_AT] ?: System.currentTimeMillis()
 
-                val publicKey = try {
-                    Base64.getDecoder().decode(pubKeyB64)
-                } catch (e: Exception) {
-                    return@collect
+                    val publicKey = try {
+                        Base64.getDecoder().decode(pubKeyB64)
+                    } catch (e: Exception) {
+                        emit(null)
+                        return@collect
+                    }
+                    emit(DeviceIdentity(deviceId, nodeName, publicKey, createdAt))
                 }
-                emit(DeviceIdentity(deviceId, nodeName, publicKey, createdAt))
-            }
         } else {
             emitAll(_inMemoryIdentity)
         }
@@ -84,9 +92,11 @@ open class IdentityManager @Inject constructor(
     val isOnboardingComplete: Flow<Boolean> = flow {
         val ctx = context
         if (ctx != null) {
-            ctx.identityDataStore.data.collect { prefs ->
-                emit(prefs[Keys.ONBOARDING_COMPLETE] ?: false)
-            }
+            ctx.identityDataStore.data
+                .catch { emit(emptyPreferences()) }
+                .collect { prefs ->
+                    emit(prefs[Keys.ONBOARDING_COMPLETE] ?: false)
+                }
         } else {
             emitAll(_inMemoryOnboarding)
         }
@@ -101,7 +111,7 @@ open class IdentityManager @Inject constructor(
         val keyPair = generateECDHKeyPair()
         val publicKeyBytes = keyPair.public.encoded
         val now = System.currentTimeMillis()
-        val upperName = nodeName.uppercase()
+        val exactName = nodeName.trim()
 
         cachedPrivateKey = keyPair.private
 
@@ -110,14 +120,14 @@ open class IdentityManager @Inject constructor(
             val pubKeyB64 = Base64.getEncoder().encodeToString(publicKeyBytes)
             ctx.identityDataStore.edit { prefs ->
                 prefs[Keys.DEVICE_ID] = deviceId
-                prefs[Keys.NODE_NAME] = upperName
+                prefs[Keys.NODE_NAME] = exactName
                 prefs[Keys.PUBLIC_KEY] = pubKeyB64
                 prefs[Keys.CREATED_AT] = now
             }
             storePrivateKeyInKeystore(keyPair.private)
         }
 
-        val identityObj = DeviceIdentity(deviceId, upperName, publicKeyBytes, now)
+        val identityObj = DeviceIdentity(deviceId, exactName, publicKeyBytes, now)
         _inMemoryIdentity.value = identityObj
         return identityObj
     }
@@ -139,14 +149,14 @@ open class IdentityManager @Inject constructor(
      * Update the node name.
      */
     suspend fun updateNodeName(name: String) {
-        val upperName = name.uppercase()
+        val exactName = name.trim()
         val ctx = context
         if (ctx != null) {
             ctx.identityDataStore.edit { prefs ->
-                prefs[Keys.NODE_NAME] = upperName
+                prefs[Keys.NODE_NAME] = exactName
             }
         }
-        _inMemoryIdentity.value = _inMemoryIdentity.value?.copy(nodeName = upperName)
+        _inMemoryIdentity.value = _inMemoryIdentity.value?.copy(nodeName = exactName)
     }
 
     /**

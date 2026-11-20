@@ -3,6 +3,7 @@ package com.echonet.app.di
 import com.echonet.app.data.local.datastore.PreferencesManager
 import com.echonet.app.data.local.db.dao.*
 import com.echonet.app.data.local.identity.IdentityManager
+import com.echonet.app.data.local.identity.PeerPairingStore
 import com.echonet.app.data.local.identity.ResponderAuthManager
 import com.echonet.app.data.local.mesh.PacketForwardingEngine
 import com.echonet.app.data.local.mesh.ble.BleAdvertiserManager
@@ -36,7 +37,8 @@ object RepositoryModule {
         bleDiscoveryManager: BleDiscoveryManager,
         bleAdvertiserManager: BleAdvertiserManager,
         blePeerAgingEngine: BlePeerAgingEngine,
-        responderAuthManager: ResponderAuthManager
+        responderAuthManager: ResponderAuthManager,
+        peerPairingStore: PeerPairingStore
     ): NetworkRepository = NetworkRepository(
         preferencesManager = preferencesManager,
         meshNodeDao = meshNodeDao,
@@ -51,7 +53,8 @@ object RepositoryModule {
         bleDiscoveryManager = bleDiscoveryManager,
         bleAdvertiserManager = bleAdvertiserManager,
         blePeerAgingEngine = blePeerAgingEngine,
-        responderAuthManager = responderAuthManager
+        responderAuthManager = responderAuthManager,
+        peerPairingStore = peerPairingStore
     )
 
     @Provides

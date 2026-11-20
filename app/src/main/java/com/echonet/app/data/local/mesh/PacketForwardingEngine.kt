@@ -15,17 +15,28 @@ import com.echonet.app.data.local.db.entity.ResearchLogEntity
 import com.echonet.app.data.local.db.entity.ThreadEntity
 import com.echonet.app.data.local.db.entity.toEntity
 import com.echonet.app.data.local.identity.IdentityManager
+import com.echonet.app.data.local.identity.PeerPairingStore
 import com.echonet.app.data.local.identity.ResponderAuthManager
 import com.echonet.app.data.model.DTNPacket
 import com.echonet.app.data.model.MessageStatus
 import com.echonet.app.data.model.MessageType
+import com.echonet.app.data.model.NodeState
 import com.echonet.app.data.model.PacketStatus
 import com.echonet.app.data.model.Priority
 import com.echonet.app.data.model.TrustState
 import com.google.gson.Gson
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.util.Base64
 import java.util.Collections
 import java.util.LinkedHashSet
@@ -103,6 +114,35 @@ data class SosCancelPayload(
 )
 
 /**
+ * Structured wire payload for pre-session connection consent gating.
+ */
+data class ConnectionConsentPayload(
+    val nodeId: String,
+    val nodeName: String,
+    val publicKey: String = "",
+    val shortId: String = "",
+    val deviceAddress: String? = null,
+    val isRescueTeam: Boolean = false,
+    val responderLabel: String? = null,
+    val isInitiator: Boolean = true,
+    val reason: String? = null
+)
+
+/**
+ * UI-facing incoming connection approval prompt for unrecognized or changed-key peers.
+ */
+data class IncomingConnectionRequest(
+    val peerIp: String,
+    val peerNodeId: String,
+    val peerName: String,
+    val shortId: String,
+    val publicKeyB64: String,
+    val deviceAddress: String? = null,
+    val isRescueTeam: Boolean = false,
+    val requestedAt: Long = System.currentTimeMillis()
+)
+
+/**
  * Event emitted when high-priority Rescue alerts or Responder replies arrive locally.
  */
 sealed class RescueMeshEvent {
@@ -150,14 +190,25 @@ class PacketForwardingEngine @Inject constructor(
     private val meshNodeDao: MeshNodeDao? = null,
     private val messageDao: MessageDao? = null,
     private val threadDao: ThreadDao? = null,
-    private val responderAuthManager: ResponderAuthManager? = null
+    private val responderAuthManager: ResponderAuthManager? = null,
+    private val peerPairingStore: PeerPairingStore? = null
 ) {
+    private val engineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val peerIpToNodeId = ConcurrentHashMap<String, String>()
     private val nodeIdToPeerIp = ConcurrentHashMap<String, String>()
+    private val pendingOutgoingApprovals = ConcurrentHashMap<String, Job>()
+    private val pendingIncomingRequests = ConcurrentHashMap<String, IncomingConnectionRequest>()
+    private val pendingIncomingTimeoutJobs = ConcurrentHashMap<String, Job>()
     private val gson = Gson()
 
     private val _rescueEvents = MutableSharedFlow<RescueMeshEvent>(extraBufferCapacity = 24)
     val rescueEvents: SharedFlow<RescueMeshEvent> = _rescueEvents.asSharedFlow()
+
+    private val _incomingConnectionRequest = MutableStateFlow<IncomingConnectionRequest?>(null)
+    val incomingConnectionRequest: StateFlow<IncomingConnectionRequest?> = _incomingConnectionRequest.asStateFlow()
+
+    private val _connectionNotice = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val connectionNotice: SharedFlow<String> = _connectionNotice.asSharedFlow()
 
     @Volatile
     var customDiscoveryManager: WifiDirectDiscoveryManager? = null
@@ -222,6 +273,16 @@ class PacketForwardingEngine @Inject constructor(
         const val MESSAGE_TYPE_ACK = "ACK"
         const val MESSAGE_TYPE_SOS = "SOS"
         const val MESSAGE_TYPE_SOS_CANCEL = "SOS_CANCEL"
+        const val MESSAGE_TYPE_CONNECT_REQUEST = "CONNECT_REQUEST"
+        const val MESSAGE_TYPE_CONNECT_ACCEPT = "CONNECT_ACCEPT"
+        const val MESSAGE_TYPE_CONNECT_REJECT = "CONNECT_REJECT"
+
+        const val CONNECTION_APPROVAL_TIMEOUT_MS = 30_000L
+
+        const val SOS_TTL_SECONDS = 1800L // 30 minutes
+        const val SOS_TTL_MS = SOS_TTL_SECONDS * 1000L
+        const val NORMAL_TTL_SECONDS = 86400L // 24 hours
+        const val NORMAL_TTL_MS = NORMAL_TTL_SECONDS * 1000L
 
         const val DESTINATION_RESCUE_TEAM = "RESCUE_TEAM"
         const val THREAD_RESCUE_DISPATCH = "rescue_dispatch"
@@ -255,6 +316,12 @@ class PacketForwardingEngine @Inject constructor(
     }
 
     fun unregisterPeer(peerIp: String) {
+        pendingOutgoingApprovals.remove(peerIp)?.cancel()
+        pendingIncomingTimeoutJobs.remove(peerIp)?.cancel()
+        pendingIncomingRequests.remove(peerIp)
+        if (_incomingConnectionRequest.value?.peerIp == peerIp) {
+            _incomingConnectionRequest.value = null
+        }
         val nodeId = peerIpToNodeId.remove(peerIp)
         if (nodeId != null) {
             nodeIdToPeerIp.remove(nodeId)
@@ -266,6 +333,332 @@ class PacketForwardingEngine @Inject constructor(
     fun getNodeForPeerIp(peerIp: String): String? = peerIpToNodeId[peerIp]
 
     fun getConnectedPeers(): Map<String, String> = HashMap(nodeIdToPeerIp)
+
+    private suspend fun buildLocalConsentPayload(
+        isInitiator: Boolean,
+        reason: String? = null
+    ): ConnectionConsentPayload {
+        val identity = identityManager.getIdentitySync()
+        val localNodeId = identity?.deviceId ?: identityManager.getDeviceId()
+        val nodeName = identity?.nodeName ?: identityManager.getNodeName()
+        val shortId = identityManager.getShortId()
+        val publicKeyB64 = if (identity?.publicKey != null && identity.publicKey.isNotEmpty()) {
+            Base64.getEncoder().encodeToString(identity.publicKey)
+        } else {
+            ""
+        }
+        val isRescue = responderAuthManager?.isVerifiedRescueTeam() == true
+        val responderLabel = if (isRescue) responderAuthManager?.currentResponderLabel() else null
+        return ConnectionConsentPayload(
+            nodeId = localNodeId,
+            nodeName = nodeName,
+            publicKey = publicKeyB64,
+            shortId = shortId,
+            isRescueTeam = isRescue,
+            responderLabel = responderLabel,
+            isInitiator = isInitiator,
+            reason = reason
+        )
+    }
+
+    /**
+     * Triggered when the raw TCP socket opens on port 8988.
+     * - The initiator sends CONNECT_REQUEST and waits up to 30s for peer consent.
+     * - The receiver keeps the socket gated until CONNECT_REQUEST arrives and is approved.
+     */
+    suspend fun onTransportSocketOpened(peerIp: String) {
+        if (transportManager.isPeerApproved(peerIp)) {
+            sendHello(peerIp)
+            return
+        }
+        val discovery = getDiscoveryManager()
+        val isInitiator = discovery?.wasLocalUserInitiator() ?: false
+        if (isInitiator) {
+            sendConnectionRequest(peerIp)
+        } else {
+            // If an orphaned non-ECHO-NET socket never sends CONNECT_REQUEST within 10s, notify cleanly
+            pendingIncomingTimeoutJobs.remove(peerIp)?.cancel()
+            pendingIncomingTimeoutJobs[peerIp] = engineScope.launch {
+                delay(10_000L)
+                if (!transportManager.isPeerApproved(peerIp) &&
+                    !pendingIncomingRequests.containsKey(peerIp) &&
+                    !pendingOutgoingApprovals.containsKey(peerIp)
+                ) {
+                    // Fallback: initiate request so symmetric edge cases never deadlock
+                    sendConnectionRequest(peerIp)
+                }
+            }
+        }
+    }
+
+    suspend fun sendConnectionRequest(peerIp: String): Boolean {
+        val payload = buildLocalConsentPayload(isInitiator = true)
+        val packet = DTNPacket(
+            packetId = UUID.randomUUID().toString(),
+            sourceNodeId = payload.nodeId,
+            destinationNodeId = "BROADCAST",
+            messageType = MESSAGE_TYPE_CONNECT_REQUEST,
+            payload = gson.toJson(payload),
+            priority = Priority.NORMAL,
+            ttl = 60L,
+            hopCount = 0,
+            maxHopCount = 1,
+            nonce = UUID.randomUUID().toString()
+        )
+        _connectionNotice.tryEmit("Waiting for peer approval...")
+        val sent = transportManager.sendControlPacketToPeer(peerIp, packet)
+        if (!sent) return false
+
+        pendingOutgoingApprovals.remove(peerIp)?.cancel()
+        pendingOutgoingApprovals[peerIp] = engineScope.launch {
+            delay(CONNECTION_APPROVAL_TIMEOUT_MS)
+            if (!transportManager.isPeerApproved(peerIp)) {
+                pendingOutgoingApprovals.remove(peerIp)
+                _connectionNotice.tryEmit("Peer did not respond to connection request")
+                val peerNodeId = peerIpToNodeId[peerIp]
+                getDiscoveryManager()?.resetPeerToDiscoveredOnReject(peerNodeId)
+                transportManager.disconnectPeerIp(peerIp)
+                getDiscoveryManager()?.disconnect()
+            }
+        }
+        return true
+    }
+
+    suspend fun onConnectionRequestReceived(
+        peerIp: String,
+        peerNodeId: String,
+        payloadRaw: String
+    ) {
+        pendingIncomingTimeoutJobs.remove(peerIp)?.cancel()
+        val payload = try {
+            gson.fromJson(payloadRaw, ConnectionConsentPayload::class.java)
+        } catch (_: Exception) {
+            null
+        } ?: return
+
+        val resolvedNodeId = payload.nodeId.ifBlank { peerNodeId }
+        registerPeerNodeId(peerIp, resolvedNodeId)
+
+        val isRescuePeer = payload.isRescueTeam
+        val resolvedName = payload.responderLabel?.takeIf { isRescuePeer && it.isNotBlank() }
+            ?: payload.nodeName.takeIf { it.isNotBlank() }
+            ?: "ECHO-${payload.shortId.ifBlank { resolvedNodeId.take(8).uppercase() }}"
+
+        val publicKeyBytes = if (payload.publicKey.isNotBlank()) {
+            try { Base64.getDecoder().decode(payload.publicKey) } catch (_: Exception) { null }
+        } else null
+
+        val discovery = getDiscoveryManager()
+        val resolvedMac = payload.deviceAddress ?: discovery?.resolveAddressForPeer(resolvedNodeId)
+        if (!resolvedMac.isNullOrBlank()) {
+            discovery?.recordPeerNodeId(
+                deviceAddress = resolvedMac,
+                nodeId = resolvedNodeId,
+                shortId = payload.shortId.takeIf { it.isNotBlank() },
+                isRescueTeam = isRescuePeer,
+                displayName = resolvedName
+            )
+        }
+
+        val isGlare = pendingOutgoingApprovals.containsKey(peerIp) || (discovery?.wasLocalUserInitiator() == true)
+        val isRememberedPaired = publicKeyBytes != null &&
+            peerPairingStore?.isPairedWithMatchingKey(resolvedNodeId, publicKeyBytes) == true
+
+        if (peerPairingStore == null || isGlare || isRememberedPaired) {
+            if (isGlare && publicKeyBytes != null) {
+                peerPairingStore?.rememberPairedPeer(resolvedNodeId, publicKeyBytes)
+            }
+            approveAndCompleteAccept(
+                peerIp = peerIp,
+                peerNodeId = resolvedNodeId,
+                peerName = resolvedName,
+                peerAddress = resolvedMac,
+                isRescueTeam = isRescuePeer,
+                isAutoApproved = isRememberedPaired && !isGlare
+            )
+            return
+        }
+
+        val request = IncomingConnectionRequest(
+            peerIp = peerIp,
+            peerNodeId = resolvedNodeId,
+            peerName = resolvedName,
+            shortId = payload.shortId.ifBlank { resolvedNodeId.take(8).uppercase() },
+            publicKeyB64 = payload.publicKey,
+            deviceAddress = resolvedMac,
+            isRescueTeam = isRescuePeer
+        )
+        pendingIncomingRequests[peerIp] = request
+        _incomingConnectionRequest.value = request
+
+        pendingIncomingTimeoutJobs.remove(peerIp)?.cancel()
+        pendingIncomingTimeoutJobs[peerIp] = engineScope.launch {
+            delay(CONNECTION_APPROVAL_TIMEOUT_MS)
+            if (pendingIncomingRequests.containsKey(peerIp)) {
+                declineIncomingConnection(peerIp, reason = "Request timed out")
+            }
+        }
+    }
+
+    suspend fun acceptIncomingConnection(peerIp: String? = null) {
+        val req = (peerIp?.let { pendingIncomingRequests[it] } ?: _incomingConnectionRequest.value) ?: return
+        pendingIncomingTimeoutJobs.remove(req.peerIp)?.cancel()
+        pendingIncomingRequests.remove(req.peerIp)
+        if (_incomingConnectionRequest.value?.peerIp == req.peerIp) {
+            _incomingConnectionRequest.value = null
+        }
+
+        if (req.publicKeyB64.isNotBlank()) {
+            try {
+                val pubBytes = Base64.getDecoder().decode(req.publicKeyB64)
+                peerPairingStore?.rememberPairedPeer(req.peerNodeId, pubBytes)
+            } catch (_: Exception) {}
+        }
+
+        approveAndCompleteAccept(
+            peerIp = req.peerIp,
+            peerNodeId = req.peerNodeId,
+            peerName = req.peerName,
+            peerAddress = req.deviceAddress,
+            isRescueTeam = req.isRescueTeam,
+            isAutoApproved = false
+        )
+    }
+
+    private suspend fun approveAndCompleteAccept(
+        peerIp: String,
+        peerNodeId: String,
+        peerName: String,
+        peerAddress: String?,
+        isRescueTeam: Boolean,
+        isAutoApproved: Boolean
+    ) {
+        pendingOutgoingApprovals.remove(peerIp)?.cancel()
+        getDiscoveryManager()?.clearLocalUserConnectIntent()
+        transportManager.approvePeerSocket(peerIp)
+
+        val acceptPayload = buildLocalConsentPayload(isInitiator = false)
+        val acceptPacket = DTNPacket(
+            packetId = UUID.randomUUID().toString(),
+            sourceNodeId = acceptPayload.nodeId,
+            destinationNodeId = peerNodeId,
+            messageType = MESSAGE_TYPE_CONNECT_ACCEPT,
+            payload = gson.toJson(acceptPayload),
+            priority = Priority.NORMAL,
+            ttl = 60L,
+            hopCount = 0,
+            maxHopCount = 1,
+            nonce = UUID.randomUUID().toString()
+        )
+        transportManager.sendControlPacketToPeer(peerIp, acceptPacket)
+
+        getDiscoveryManager()?.markPeerConnectedAfterApproval(
+            nodeId = peerNodeId,
+            peerAddress = peerAddress,
+            displayName = peerName,
+            isRescueTeam = isRescueTeam
+        )
+        sendHello(peerIp)
+        _connectionNotice.tryEmit(
+            if (isAutoApproved) "Auto-connected to paired peer $peerName"
+            else "Connected to $peerName"
+        )
+    }
+
+    suspend fun declineIncomingConnection(peerIp: String? = null, reason: String = "Declined by user") {
+        val req = (peerIp?.let { pendingIncomingRequests[it] } ?: _incomingConnectionRequest.value) ?: return
+        pendingIncomingTimeoutJobs.remove(req.peerIp)?.cancel()
+        pendingIncomingRequests.remove(req.peerIp)
+        if (_incomingConnectionRequest.value?.peerIp == req.peerIp) {
+            _incomingConnectionRequest.value = null
+        }
+        peerPairingStore?.markManuallyDisconnected(req.peerNodeId)
+
+        val rejectPayload = buildLocalConsentPayload(isInitiator = false, reason = reason)
+        val rejectPacket = DTNPacket(
+            packetId = UUID.randomUUID().toString(),
+            sourceNodeId = rejectPayload.nodeId,
+            destinationNodeId = req.peerNodeId,
+            messageType = MESSAGE_TYPE_CONNECT_REJECT,
+            payload = gson.toJson(rejectPayload),
+            priority = Priority.NORMAL,
+            ttl = 60L,
+            hopCount = 0,
+            maxHopCount = 1,
+            nonce = UUID.randomUUID().toString()
+        )
+        transportManager.sendControlPacketToPeer(req.peerIp, rejectPacket)
+        _connectionNotice.tryEmit("Declined connection from ${req.peerName}")
+
+        getDiscoveryManager()?.resetPeerToDiscoveredOnReject(req.peerNodeId, req.deviceAddress)
+        transportManager.disconnectPeerIp(req.peerIp)
+        getDiscoveryManager()?.disconnect()
+    }
+
+    suspend fun onConnectionAcceptedReceived(
+        peerIp: String,
+        peerNodeId: String,
+        payloadRaw: String
+    ) {
+        pendingOutgoingApprovals.remove(peerIp)?.cancel()
+        pendingIncomingTimeoutJobs.remove(peerIp)?.cancel()
+        pendingIncomingRequests.remove(peerIp)
+        if (_incomingConnectionRequest.value?.peerIp == peerIp) {
+            _incomingConnectionRequest.value = null
+        }
+
+        val payload = try {
+            gson.fromJson(payloadRaw, ConnectionConsentPayload::class.java)
+        } catch (_: Exception) {
+            null
+        }
+        val resolvedNodeId = payload?.nodeId?.ifBlank { peerNodeId } ?: peerNodeId
+        registerPeerNodeId(peerIp, resolvedNodeId)
+
+        val isRescuePeer = payload?.isRescueTeam == true
+        val resolvedName = payload?.responderLabel?.takeIf { isRescuePeer && it.isNotBlank() }
+            ?: payload?.nodeName?.takeIf { it.isNotBlank() }
+            ?: "ECHO-${resolvedNodeId.take(8).uppercase()}"
+
+        if (payload != null && payload.publicKey.isNotBlank()) {
+            try {
+                val pubBytes = Base64.getDecoder().decode(payload.publicKey)
+                peerPairingStore?.rememberPairedPeer(resolvedNodeId, pubBytes)
+            } catch (_: Exception) {}
+        }
+
+        getDiscoveryManager()?.clearLocalUserConnectIntent()
+        transportManager.approvePeerSocket(peerIp)
+        getDiscoveryManager()?.markPeerConnectedAfterApproval(
+            nodeId = resolvedNodeId,
+            peerAddress = payload?.deviceAddress,
+            displayName = resolvedName,
+            isRescueTeam = isRescuePeer
+        )
+        sendHello(peerIp)
+        _connectionNotice.tryEmit("Connected to $resolvedName")
+    }
+
+    suspend fun onConnectionRejectedReceived(
+        peerIp: String,
+        peerNodeId: String,
+        payloadRaw: String
+    ) {
+        pendingOutgoingApprovals.remove(peerIp)?.cancel()
+        pendingIncomingTimeoutJobs.remove(peerIp)?.cancel()
+        val payload = try {
+            gson.fromJson(payloadRaw, ConnectionConsentPayload::class.java)
+        } catch (_: Exception) {
+            null
+        }
+        val resolvedNodeId = payload?.nodeId?.ifBlank { peerNodeId } ?: peerNodeId
+        val peerName = payload?.nodeName?.takeIf { it.isNotBlank() } ?: resolvedNodeId.take(8)
+        _connectionNotice.tryEmit("$peerName declined connection")
+        getDiscoveryManager()?.clearLocalUserConnectIntent()
+        getDiscoveryManager()?.resetPeerToDiscoveredOnReject(resolvedNodeId, payload?.deviceAddress)
+        transportManager.disconnectPeerIp(peerIp)
+        getDiscoveryManager()?.disconnect()
+    }
 
     suspend fun sendHello(peerIp: String, deviceAddress: String? = null): Boolean {
         val identity = identityManager.getIdentitySync()
@@ -392,6 +785,12 @@ class PacketForwardingEngine @Inject constructor(
                             if (sid != peerNodeId) meshNodeDao.deleteById(sid)
                         }
                     }
+                    getDiscoveryManager()?.markPeerConnectedAfterApproval(
+                        nodeId = peerNodeId,
+                        peerAddress = targetMac,
+                        displayName = displayName,
+                        isRescueTeam = isRescuePeer
+                    )
                 }
             } catch (e: Exception) {
                 researchLogDao.insert(
@@ -786,8 +1185,13 @@ class PacketForwardingEngine @Inject constructor(
         }
         markSeen(packet.packetId, packet.nonce)
 
-        val ttlMs = if (packet.ttl < 10_000_000L) packet.ttl * 1000L else packet.ttl
-        if (packet.ttl <= 0L || now > packet.createdAt + ttlMs) {
+        val rawTtlMs = if (packet.ttl < 10_000_000L) packet.ttl * 1000L else packet.ttl
+        val effectiveTtlMs = if (packet.messageType == MESSAGE_TYPE_SOS) {
+            minOf(rawTtlMs, SOS_TTL_MS)
+        } else {
+            rawTtlMs
+        }
+        if (packet.ttl <= 0L || now > packet.createdAt + effectiveTtlMs) {
             dtnPacketDao.updateStatus(packet.packetId, PacketStatus.EXPIRED)
             researchLogDao.insert(
                 ResearchLogEntity(
@@ -1047,26 +1451,8 @@ class PacketForwardingEngine @Inject constructor(
                     )
 
                     if (isLocalRescueTeam) {
-                        // Ensure citizen reply thread is ready in Rescue Inbox
-                        val citizenThreadId = "$RESCUE_CITIZEN_THREAD_PREFIX${packet.sourceNodeId}"
-                        if (threadDao != null) {
-                            val existing = threadDao.getById(citizenThreadId)
-                            if (existing == null) {
-                                threadDao.insert(
-                                    ThreadEntity(
-                                        id = citizenThreadId,
-                                        name = "SOS: $senderDisplay",
-                                        participants = listOf(localNodeId, packet.sourceNodeId),
-                                        unread = 1,
-                                        isGroup = false,
-                                        createdAt = packet.createdAt
-                                    )
-                                )
-                            } else {
-                                threadDao.incrementUnread(citizenThreadId)
-                            }
-                        }
-
+                        // Raw SOS beacons stay in Rescue Dispatch (dtn_packets) and do NOT auto-populate the Messages tab.
+                        // When a responder taps Reply or a citizen sends a help chat, a chat thread is opened in ThreadDao.
                         dtnPacketDao.insert(packet.toEntity(status = PacketStatus.DELIVERED))
                         _rescueEvents.tryEmit(
                             RescueMeshEvent.IncomingSos(

@@ -7,20 +7,29 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.echonet.app.data.local.mesh.PacketForwardingEngine
+import kotlinx.coroutines.delay
 import com.echonet.app.data.model.NetworkMode
 import com.echonet.app.data.model.NodeState
 import com.echonet.app.data.model.PacketStatus
@@ -43,6 +52,14 @@ fun NetworkScreen(
     viewModel: NetworkViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsState()
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(state.dtnQueue.size) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(15_000L)
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -248,6 +265,7 @@ fun NetworkScreen(
                     NodeCard(
                         node = node,
                         isRescueTeam = node.isRescueTeam,
+                        isPaired = node.id in state.pairedPeerIds,
                         onConnectClick = { viewModel.connectToPeer(node.id) },
                         onDisconnectClick = { viewModel.disconnectPeer() },
                         onMessageClick = {
@@ -257,7 +275,7 @@ fun NetworkScreen(
                 }
             }
 
-            // DTN Queue
+            // DTN Queue (non-clearable compact bounded container; SOS auto-expires after 30 min)
             item {
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(
@@ -270,14 +288,10 @@ fun NetworkScreen(
                         style = MaterialTheme.typography.titleMedium,
                         color = Foreground
                     )
-                    TextButton(
-                        onClick = { viewModel.clearQueue() },
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("clear_dtn_queue_button")
-                    ) {
-                        Text("Clear", color = MutedForeground)
-                    }
+                    Badge(
+                        text = "${state.dtnQueue.size} • SOS 30m",
+                        color = if (state.dtnQueue.isNotEmpty()) Warning else MutedForeground
+                    )
                 }
             }
 
@@ -289,49 +303,85 @@ fun NetworkScreen(
                     )
                 }
             } else {
-                items(state.dtnQueue, key = { it.packetId }) { packet ->
-                    val priorityColor = when (packet.priority) {
-                        Priority.CRITICAL_SOS, Priority.SOS -> Crisis
-                        Priority.MEDICAL, Priority.HELP -> Warning
-                        Priority.INFORMATION -> Signal
-                        Priority.NORMAL -> MutedForeground
-                    }
-                    val statusColor = when (packet.status) {
-                        PacketStatus.DELIVERED, PacketStatus.ACKNOWLEDGED -> Accent
-                        PacketStatus.FORWARDING, PacketStatus.RETRYING, PacketStatus.RELAYED -> Signal
-                        PacketStatus.FAILED, PacketStatus.EXPIRED, PacketStatus.CANCELLED -> Crisis
-                        PacketStatus.QUEUED, PacketStatus.STORED, PacketStatus.CREATION -> Warning
-                        else -> MutedForeground
-                    }
-                    EchoNetCard(modifier = Modifier.fillMaxWidth()) {
-                        Row(
+                item {
+                    EchoNetCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 176.dp)
+                            .testTag("dtn_compact_queue_box"),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Column(
                             modifier = Modifier
-                                .padding(14.dp)
-                                .fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Badge(text = "P${packet.priority.value}", color = priorityColor)
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column {
-                                    Text(
-                                        text = "${packet.messageType} -> ${packet.destinationNodeId.take(12)}",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = Foreground,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                    Text(
-                                        text = "Hop ${packet.hopCount}/${packet.maxHopCount} • ${packet.priority.label}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MutedForeground
-                                    )
+                            state.dtnQueue.forEachIndexed { idx, packet ->
+                                val priorityColor = when (packet.priority) {
+                                    Priority.CRITICAL_SOS, Priority.SOS -> Crisis
+                                    Priority.MEDICAL, Priority.HELP -> Warning
+                                    Priority.INFORMATION -> Signal
+                                    Priority.NORMAL -> MutedForeground
+                                }
+                                val statusColor = when (packet.status) {
+                                    PacketStatus.DELIVERED, PacketStatus.ACKNOWLEDGED -> Accent
+                                    PacketStatus.FORWARDING, PacketStatus.RETRYING, PacketStatus.RELAYED -> Signal
+                                    PacketStatus.FAILED, PacketStatus.EXPIRED, PacketStatus.CANCELLED -> Crisis
+                                    PacketStatus.QUEUED, PacketStatus.STORED, PacketStatus.CREATION -> Warning
+                                    else -> MutedForeground
+                                }
+                                val isSos = packet.messageType == PacketForwardingEngine.MESSAGE_TYPE_SOS
+                                val effectiveTtlSec = if (isSos) {
+                                    minOf(packet.ttl, PacketForwardingEngine.SOS_TTL_SECONDS)
+                                } else {
+                                    packet.ttl
+                                }
+                                val expiresAtMs = packet.createdAt + (effectiveTtlSec * 1000L)
+                                val ttlText = if (isSos) {
+                                    val remainingMs = (expiresAtMs - nowMs).coerceAtLeast(0L)
+                                    val remainingMins = ((remainingMs + 59_999L) / 60_000L).toInt().coerceIn(0, 30)
+                                    if (remainingMs == 0L) "Expiring…" else "SOS ${remainingMins}m left"
+                                } else {
+                                    val remainingHours = ((expiresAtMs - nowMs).coerceAtLeast(0L) / 3_600_000L).toInt()
+                                    if (remainingHours >= 1) "${remainingHours}h TTL" else "<1h TTL"
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Badge(text = "P${packet.priority.value}", color = priorityColor)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Column {
+                                            Text(
+                                                text = "${packet.messageType} -> ${packet.destinationNodeId.take(12)}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = Foreground,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "Hop ${packet.hopCount}/${packet.maxHopCount} • $ttlText",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isSos) Warning else MutedForeground,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Badge(text = packet.status.name, color = statusColor)
+                                }
+                                if (idx < state.dtnQueue.lastIndex) {
+                                    HorizontalDivider(color = Border.copy(alpha = 0.35f))
                                 }
                             }
-                            Badge(text = packet.status.name, color = statusColor)
                         }
                     }
                 }

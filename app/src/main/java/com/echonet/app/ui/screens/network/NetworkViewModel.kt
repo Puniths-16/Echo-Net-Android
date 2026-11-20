@@ -42,10 +42,6 @@ class NetworkViewModel @Inject constructor(
         networkRepository.disconnectPeer()
     }
 
-    fun clearQueue() {
-        networkRepository.clearQueue()
-    }
-
     fun openPeerChat(peerId: String, peerName: String, onReady: (String) -> Unit) {
         viewModelScope.launch {
             val threadId = messagesRepository.openOrCreateDirectThread(peerId, peerName)

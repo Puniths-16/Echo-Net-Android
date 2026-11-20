@@ -23,9 +23,11 @@ import javax.inject.Singleton
 class ConnectivityMonitor @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
-    private val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val connectivityManager: ConnectivityManager? =
+        runCatching { context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager }.getOrNull()
 
     fun getConnectivityUpdates(): Flow<Boolean> = callbackFlow {
+        val cm = connectivityManager
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 trySend(checkTrueInternet())
@@ -46,19 +48,37 @@ class ConnectivityMonitor @Inject constructor(
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .build()
 
-        connectivityManager.registerNetworkCallback(request, callback)
+        val registered = if (cm != null) {
+            runCatching {
+                cm.registerNetworkCallback(request, callback)
+                true
+            }.getOrDefault(false)
+        } else {
+            false
+        }
 
         // Initial check
         trySend(isCurrentlyConnected() && checkTrueInternet())
 
         awaitClose {
-            connectivityManager.unregisterNetworkCallback(callback)
+            if (registered && cm != null) {
+                runCatching { cm.unregisterNetworkCallback(callback) }
+            }
         }
     }.distinctUntilChanged()
 
+    fun isNetworkAvailable(): Boolean {
+        return try {
+            isCurrentlyConnected()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun isCurrentlyConnected(): Boolean {
-        val activeNetwork = connectivityManager.activeNetwork ?: return false
-        val caps = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return false
+        val cm = connectivityManager ?: return false
+        val activeNetwork = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(activeNetwork) ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 

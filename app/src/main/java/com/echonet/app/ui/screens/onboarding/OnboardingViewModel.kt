@@ -30,27 +30,30 @@ class OnboardingViewModel @Inject constructor(
     private val _state = MutableStateFlow(OnboardingState())
     val state = _state.asStateFlow()
 
-    // Regex: A-Z, 0-9, hyphen only. Min 3, max 12 characters.
-    private val nodeNameRegex = Regex("^[A-Z0-9-]{3,12}$")
+    // Regex: Letters, numbers, spaces, underscore, or hyphen. Min 3, max 16 characters.
+    private val nodeNameRegex = Regex("^[A-Za-z0-9 _-]{3,16}$")
 
     fun updateNodeName(name: String) {
-        // Auto-uppercase and limit to 12 chars
-        val filtered = name.uppercase().take(12)
+        // Preserve exact user casing and spaces up to 16 chars
+        val limited = name.take(16)
+        val trimmed = limited.trim()
 
         // Validate
         val error = when {
-            filtered.isEmpty() -> null // Don't show error on empty (user is still typing)
-            filtered.length < 3 -> "Minimum 3 characters required"
-            !filtered.matches(Regex("^[A-Z0-9-]+$")) -> "Only A-Z, 0-9, and hyphen (-) allowed"
-            filtered.startsWith("-") || filtered.endsWith("-") -> "Cannot start or end with hyphen"
+            limited.isEmpty() -> null
+            trimmed.length < 3 -> "Minimum 3 characters required"
+            !trimmed.matches(Regex("^[A-Za-z0-9 _-]+$")) -> "Use letters, numbers, spaces, _ or -"
+            trimmed.startsWith("-") || trimmed.endsWith("-") -> "Cannot start or end with hyphen"
             else -> null
         }
-        val isValid = filtered.isNotEmpty() && filtered.matches(nodeNameRegex) &&
-                !filtered.startsWith("-") && !filtered.endsWith("-")
+        val isValid = trimmed.length in 3..16 &&
+                trimmed.matches(nodeNameRegex) &&
+                !trimmed.startsWith("-") &&
+                !trimmed.endsWith("-")
 
         _state.update {
             it.copy(
-                nodeName = filtered,
+                nodeName = limited,
                 nodeNameError = error,
                 isNodeNameValid = isValid
             )
@@ -72,7 +75,7 @@ class OnboardingViewModel @Inject constructor(
         if (_state.value.identity != null) return
         if (_state.value.isInitializing) return
 
-        val name = _state.value.nodeName
+        val name = _state.value.nodeName.trim()
         _state.update { it.copy(isInitializing = true, error = null) }
 
         viewModelScope.launch {

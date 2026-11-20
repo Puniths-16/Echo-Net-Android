@@ -218,7 +218,8 @@ class BleDiscoveryManager @Inject constructor(
 
         val shortId = parsedPayload.shortId
         val capabilities = parsedPayload.capabilities
-        val scanName = result.scanRecord?.deviceName?.trim()?.takeIf { it.isNotBlank() }
+        val mfgData = result.scanRecord?.getManufacturerSpecificData(BleBeaconPayload.ECHO_NET_MANUFACTURER_ID)
+        val advertisedName = BleBeaconPayload.parseScanResponseName(mfgData)
 
         val existing = meshNodeDao.getById(shortId) ?: meshNodeDao.getById(deviceAddress)
         val updated = buildOrUpdateBleNode(
@@ -228,7 +229,7 @@ class BleDiscoveryManager @Inject constructor(
             rssi = rawRssi,
             capabilities = capabilities,
             timestamp = now,
-            advertisedName = scanName
+            advertisedName = advertisedName
         )
 
         meshNodeDao.upsert(updated)
@@ -241,7 +242,7 @@ class BleDiscoveryManager @Inject constructor(
                 eventType = "BLE_DISCOVERED",
                 timestamp = now,
                 nodeId = updated.id,
-                details = "BLE beacon discovered: id=${updated.id} rssi=$rawRssi capabilities=$capabilities"
+                details = "BLE beacon discovered: id=${updated.id} name=${updated.name} rssi=$rawRssi capabilities=$capabilities"
             )
         )
     }
@@ -286,6 +287,11 @@ class BleDiscoveryManager @Inject constructor(
     }
 
     companion object {
+        fun isPlaceholderName(name: String?): Boolean {
+            if (name.isNullOrBlank()) return true
+            return name.startsWith("Node-") || name.startsWith("ECHO-") || name.startsWith("Peer-")
+        }
+
         fun buildOrUpdateBleNode(
             existing: MeshNodeEntity?,
             shortId: String,
@@ -296,8 +302,8 @@ class BleDiscoveryManager @Inject constructor(
             advertisedName: String? = null
         ): MeshNodeEntity {
             val resolvedId = shortId
-            val resolvedName = existing?.name?.takeIf { !it.startsWith("Node-") }
-                ?: advertisedName
+            val resolvedName = advertisedName?.takeIf { it.isNotBlank() }
+                ?: existing?.name?.takeIf { !isPlaceholderName(it) }
                 ?: existing?.name
                 ?: "ECHO-$shortId"
             val role = when {

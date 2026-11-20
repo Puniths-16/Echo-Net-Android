@@ -5,8 +5,10 @@ import com.echonet.app.data.local.db.dao.DTNPacketDao
 import com.echonet.app.data.local.db.dao.MeshNodeDao
 import com.echonet.app.data.local.db.entity.DTNPacketEntity
 import com.echonet.app.data.local.db.entity.MeshNodeEntity
+import com.echonet.app.data.local.identity.PeerPairingStore
 import com.echonet.app.data.local.identity.ResponderAuthManager
 import com.echonet.app.data.local.identity.ResponderSession
+import com.echonet.app.data.local.mesh.IncomingConnectionRequest
 import com.echonet.app.data.local.mesh.RescueMeshEvent
 import com.echonet.app.data.local.mesh.ble.BleAdvertiserManager
 import com.echonet.app.data.local.mesh.ble.BleCapabilities
@@ -33,7 +35,8 @@ data class NetworkState(
     val isBleScanning: Boolean = false,
     val isBleAdvertising: Boolean = false,
     val isRescueTeam: Boolean = false,
-    val responderLabel: String = "Citizen"
+    val responderLabel: String = "Citizen",
+    val pairedPeerIds: Set<String> = emptySet()
 )
 
 @Singleton
@@ -51,7 +54,8 @@ class NetworkRepository @Inject constructor(
     private val bleDiscoveryManager: BleDiscoveryManager? = null,
     private val bleAdvertiserManager: BleAdvertiserManager? = null,
     private val blePeerAgingEngine: BlePeerAgingEngine? = null,
-    private val responderAuthManager: ResponderAuthManager? = null
+    private val responderAuthManager: ResponderAuthManager? = null,
+    private val peerPairingStore: PeerPairingStore? = null
 ) {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val _state = MutableStateFlow(NetworkState(myBattery = batteryMonitor.getCurrentBatteryLevel()))
@@ -62,6 +66,12 @@ class NetworkRepository @Inject constructor(
     val responderSession: StateFlow<ResponderSession> =
         responderAuthManager?.session ?: MutableStateFlow(ResponderSession()).asStateFlow()
     val rescueEvents: SharedFlow<RescueMeshEvent> = packetForwardingEngine.rescueEvents
+    val incomingConnectionRequest: StateFlow<IncomingConnectionRequest?> =
+        packetForwardingEngine.incomingConnectionRequest
+    val connectionNotices: Flow<String> = merge(
+        packetForwardingEngine.connectionNotice,
+        wifiDirectDiscoveryManager.connectionNotice
+    )
 
     private var isP2pScanning = false
     private var isBleScanningFlag = false
@@ -151,26 +161,34 @@ class NetworkRepository @Inject constructor(
         scope.launch {
             meshNodeDao.getAllNodes().collect { entities ->
                 val nodes = entities.map { it.toMeshNode() }
+                val paired = nodes.map { it.id }
+                    .filter { peerPairingStore?.isPreviouslyPaired(it) == true }
+                    .toSet()
                 _state.update {
                     it.copy(
                         nodes = nodes,
-                        activeHops = nodes.maxOfOrNull { n -> n.hopCount } ?: 0
+                        activeHops = nodes.maxOfOrNull { n -> n.hopCount } ?: 0,
+                        pairedPeerIds = paired
                     )
                 }
             }
         }
         scope.launch {
             dtnPacketDao.getAllPackets().collect { entities ->
-                val packets = entities.map { it.toDTNPacket() }
+                val now = System.currentTimeMillis()
+                val packets = entities
+                    .filter { it.expiresAt > now }
+                    .map { it.toDTNPacket() }
                 _state.update { it.copy(dtnQueue = packets) }
             }
         }
 
-        // Periodic cleanup of expired DTN packets
+        // Periodic cleanup of expired DTN packets (SOS auto-clears at 30 min, normal at 24h)
         scope.launch {
+            dtnPacketDao.deleteExpired(System.currentTimeMillis())
             while (isActive) {
-                delay(60_000)
-                dtnPacketDao.deleteExpired()
+                delay(15_000)
+                dtnPacketDao.deleteExpired(System.currentTimeMillis())
             }
         }
     }
@@ -239,7 +257,11 @@ class NetworkRepository @Inject constructor(
         scope.launch {
             val localId = identityManager.getDeviceId()
             val now = System.currentTimeMillis()
-            val ttl = 86400L
+            val ttl = if (type == com.echonet.app.data.local.mesh.PacketForwardingEngine.MESSAGE_TYPE_SOS) {
+                com.echonet.app.data.local.mesh.PacketForwardingEngine.SOS_TTL_SECONDS
+            } else {
+                com.echonet.app.data.local.mesh.PacketForwardingEngine.NORMAL_TTL_SECONDS
+            }
             val packet = DTNPacket(
                 packetId = UUID.randomUUID().toString(),
                 sourceNodeId = localId,
@@ -291,6 +313,7 @@ class NetworkRepository @Inject constructor(
     }
 
     fun scanForNodes(): Boolean {
+        peerPairingStore?.clearAllManualDisconnects()
         val isCrisis = _state.value.mode == NetworkMode.CRISIS
         val p2pStarted = wifiDirectDiscoveryManager.startDiscovery()
         val bleStarted = bleDiscoveryManager?.startScanning(isCrisisMode = isCrisis) == true
@@ -306,20 +329,31 @@ class NetworkRepository @Inject constructor(
     }
 
     fun connectToPeer(peerAddressOrNodeId: String): Boolean {
+        peerPairingStore?.clearManualDisconnect(peerAddressOrNodeId)
         val targetNode = _state.value.nodes.firstOrNull { it.id == peerAddressOrNodeId }
         return wifiDirectDiscoveryManager.connect(
             peerAddressOrNodeId,
-            role = targetNode?.role ?: NodeRole.ENDPOINT
+            role = targetNode?.role ?: NodeRole.ENDPOINT,
+            isAutoReconnect = false
         )
     }
 
     fun disconnectPeer() {
+        _state.value.nodes
+            .filter { it.state == NodeState.CONNECTED || it.state == NodeState.CONNECTING }
+            .forEach { peerPairingStore?.markManuallyDisconnected(it.id) }
         wifiDirectDiscoveryManager.disconnect()
     }
 
-    fun clearQueue() {
+    fun acceptIncomingConnection() {
         scope.launch {
-            dtnPacketDao.deleteAll()
+            packetForwardingEngine.acceptIncomingConnection()
+        }
+    }
+
+    fun declineIncomingConnection() {
+        scope.launch {
+            packetForwardingEngine.declineIncomingConnection()
         }
     }
 }

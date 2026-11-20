@@ -27,8 +27,8 @@ class IdentityAndSecurityTest {
         val uuid = UUID.fromString(identity.deviceId)
         assertEquals(identity.deviceId, uuid.toString())
 
-        // Verify normalized uppercase node name
-        assertEquals("NODE-ALPHA", identity.nodeName)
+        // Verify exact startup node name is preserved
+        assertEquals("Node-Alpha", identity.nodeName)
 
         // Verify public key is non-empty NIST P-256 DER
         assertTrue(identity.publicKey.isNotEmpty())
@@ -91,7 +91,7 @@ class IdentityAndSecurityTest {
     @Test
     fun testIdentityFlowAndStateUpdates() = runTest {
         val identity = identityManager.initializeIdentity("Initial-Name")
-        assertEquals("INITIAL-NAME", identityManager.getNodeName())
+        assertEquals("Initial-Name", identityManager.getNodeName())
         assertEquals(identity.deviceId, identityManager.getDeviceId())
 
         val emitted = identityManager.identity.first()
@@ -99,6 +99,6 @@ class IdentityAndSecurityTest {
         assertEquals(identity.deviceId, emitted?.deviceId)
 
         identityManager.updateNodeName("Updated-Name")
-        assertEquals("UPDATED-NAME", identityManager.getNodeName())
+        assertEquals("Updated-Name", identityManager.getNodeName())
     }
 }

@@ -7,12 +7,14 @@ import com.echonet.app.data.local.ai.AiMode
 import com.echonet.app.data.local.ai.AiRuntimeGuard
 import com.echonet.app.data.local.ai.AiRuntimeLogger
 import com.echonet.app.data.local.ai.AiRuntimeManager
+import com.echonet.app.data.local.ai.DownloadState
 import com.echonet.app.data.local.ai.EmergencyEvaluationResult
 import com.echonet.app.data.local.ai.EmergencyFallbackEngine
 import com.echonet.app.data.local.ai.EmergencyProtocol
 import com.echonet.app.data.local.ai.LlmInferenceService
 import com.echonet.app.data.local.ai.LlmState
 import com.echonet.app.data.local.ai.ModelRepository
+import com.echonet.app.data.local.ai.QWEN3_0_6B_MANIFEST
 import com.echonet.app.data.local.ai.ResponseSafetyFilter
 import com.echonet.app.data.local.ai.StepCardCodec
 import com.echonet.app.data.local.ai.StepCardFactory
@@ -22,6 +24,7 @@ import com.echonet.app.data.local.ai.TriageAssessmentInput
 import com.echonet.app.data.local.ai.TriageResult
 import com.echonet.app.data.local.db.dao.AiMessageDao
 import com.echonet.app.data.local.db.entity.AiMessageEntity
+import com.echonet.app.data.local.sensors.ConnectivityMonitor
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,7 +73,8 @@ class AiAidViewModel @Inject constructor(
     private val systemPromptRouter: SystemPromptRouter,
     private val safetyFilter: ResponseSafetyFilter,
     private val runtimeGuard: AiRuntimeGuard,
-    private val runtimeLogger: AiRuntimeLogger
+    private val runtimeLogger: AiRuntimeLogger,
+    private val connectivityMonitor: ConnectivityMonitor
 ) : ViewModel() {
 
     companion object {
@@ -133,6 +137,9 @@ class AiAidViewModel @Inject constructor(
     /** Installed model from repository (for display). */
     val installedModel = modelRepository.installedModel
 
+    /** Hugging Face / local GGUF download state. */
+    val downloadState: StateFlow<DownloadState> = modelRepository.downloadState
+
     val aiMode: StateFlow<AiMode> = systemPromptRouter.currentMode
         .stateIn(viewModelScope, SharingStarted.Eagerly, AiMode.NORMAL)
 
@@ -193,6 +200,33 @@ class AiAidViewModel @Inject constructor(
                 }
             }
         }
+        if (modelRepository.installedModel.value == null &&
+            connectivityMonitor?.isNetworkAvailable() == true &&
+            modelRepository.downloadState.value is DownloadState.Idle
+        ) {
+            startHuggingFaceDownload()
+        }
+    }
+
+    fun startHuggingFaceDownload() {
+        val current = modelRepository.downloadState.value
+        if (current is DownloadState.Queued ||
+            current is DownloadState.Downloading ||
+            current is DownloadState.Verifying ||
+            current is DownloadState.Activating
+        ) {
+            return
+        }
+        viewModelScope.launch {
+            modelRepository.installModel(QWEN3_0_6B_MANIFEST)
+            if (modelRepository.downloadState.value is DownloadState.Completed) {
+                runtimeManager.activateAfterInstall()
+            }
+        }
+    }
+
+    fun cancelHuggingFaceDownload() {
+        modelRepository.cancelDownload()
     }
 
     /**
@@ -446,14 +480,14 @@ class AiAidViewModel @Inject constructor(
                     appendLine()
                 }
                 else -> {
-                    appendLine("The on-device GGUF AI model is not imported yet.")
+                    appendLine("The on-device Qwen3-0.6B GGUF model is not downloaded yet.")
                     appendLine()
                 }
             }
             appendLine("🛡️ **Verified Offline Emergency Guidance is 100% Active${if (isDisasterMode) " (Disaster Priority)" else ""}:**")
             appendLine("Tap any common emergency chip below (bleeding, CPR, burns, choking, fractures, water purification) or describe the situation for instant step-by-step cards with zero AI model required.")
             appendLine()
-            appendLine("💡 To enable conversational natural-language support offline, tap **AI Models Settings (⚙)** and import `qwen3-0.6b-q4_k_m.gguf` (~484 MB).")
+            appendLine("💡 When online, open **AI Model Settings (⚙)** or tap **Download Qwen3-0.6B (~484 MB)** to fetch the GGUF model from Hugging Face (or import a local `.gguf`).")
         }.trim()
 
         persistMessageSafely(

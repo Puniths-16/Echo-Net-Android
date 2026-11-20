@@ -35,10 +35,14 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.CircleShape
 import com.echonet.app.R
 import com.echonet.app.data.local.identity.ResponderSession
+import com.echonet.app.data.local.mesh.IncomingConnectionRequest
 import com.echonet.app.data.local.mesh.RescueMeshEvent
 import com.echonet.app.data.repository.NetworkRepository
+import com.echonet.app.ui.components.Badge
 import com.echonet.app.ui.components.EchoNetCard
 import com.echonet.app.ui.screens.ai.AiAidScreen
 import com.echonet.app.ui.screens.ai.AiModelsScreen
@@ -74,12 +78,17 @@ sealed class Screen(
 
 @HiltViewModel
 class NavigationStateViewModel @Inject constructor(
-    networkRepository: NetworkRepository
+    private val networkRepository: NetworkRepository
 ) : ViewModel() {
     val responderSession: StateFlow<ResponderSession> = networkRepository.responderSession
+    val incomingConnectionRequest: StateFlow<IncomingConnectionRequest?> =
+        networkRepository.incomingConnectionRequest
 
     private val _activeBannerEvent = MutableStateFlow<RescueMeshEvent?>(null)
     val activeBannerEvent: StateFlow<RescueMeshEvent?> = _activeBannerEvent.asStateFlow()
+
+    private val _connectionNotice = MutableStateFlow<String?>(null)
+    val connectionNotice: StateFlow<String?> = _connectionNotice.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -91,10 +100,31 @@ class NavigationStateViewModel @Inject constructor(
                 }
             }
         }
+        viewModelScope.launch {
+            networkRepository.connectionNotices.collect { notice ->
+                _connectionNotice.value = notice
+                delay(4200)
+                if (_connectionNotice.value == notice) {
+                    _connectionNotice.value = null
+                }
+            }
+        }
     }
 
     fun dismissBanner() {
         _activeBannerEvent.value = null
+    }
+
+    fun dismissConnectionNotice() {
+        _connectionNotice.value = null
+    }
+
+    fun acceptIncomingConnection() {
+        networkRepository.acceptIncomingConnection()
+    }
+
+    fun declineIncomingConnection() {
+        networkRepository.declineIncomingConnection()
     }
 }
 
@@ -109,17 +139,29 @@ fun EchoNetNavigation(
 
     val responderSession by navStateViewModel.responderSession.collectAsState()
     val activeBanner by navStateViewModel.activeBannerEvent.collectAsState()
+    val incomingConnectionRequest by navStateViewModel.incomingConnectionRequest.collectAsState()
+    val connectionNotice by navStateViewModel.connectionNotice.collectAsState()
 
     val navItems = remember(responderSession.isVerifiedRescueTeam) {
         buildList {
             add(Screen.Status)
             add(Screen.Messages)
-            add(Screen.Sos)
-            if (responderSession.isVerifiedRescueTeam) {
+            if (!responderSession.isVerifiedRescueTeam) {
+                add(Screen.Sos)
+            } else {
                 add(Screen.Rescue)
             }
             add(Screen.Network)
             add(Screen.AiAid)
+        }
+    }
+
+    LaunchedEffect(responderSession.isVerifiedRescueTeam, currentDestination?.route) {
+        if (responderSession.isVerifiedRescueTeam && currentDestination?.route == Screen.Sos.route) {
+            navController.navigate(Screen.Rescue.route) {
+                popUpTo(Screen.Sos.route) { inclusive = true }
+                launchSingleTop = true
+            }
         }
     }
 
@@ -241,9 +283,15 @@ fun EchoNetNavigation(
                 }
                 composable(Screen.AiAid.route) {
                     AiAidScreen(
+                        isRescueTeam = responderSession.isVerifiedRescueTeam,
                         onNavigateToModels = { navController.navigate("ai_models") },
                         onEscalateToSos = {
-                            navController.navigate(Screen.Sos.route) {
+                            val target = if (responderSession.isVerifiedRescueTeam) {
+                                Screen.Rescue.route
+                            } else {
+                                Screen.Sos.route
+                            }
+                            navController.navigate(target) {
                                 popUpTo(navController.graph.findStartDestination().id) {
                                     saveState = true
                                 }
@@ -313,7 +361,7 @@ fun EchoNetNavigation(
                         Accent,
                         "RESCUE ACK VERIFIED",
                         "Confirmed by ${banner.responderName}",
-                        Screen.Sos.route
+                        if (responderSession.isVerifiedRescueTeam) Screen.Rescue.route else Screen.Sos.route
                     )
                 }
                 val accent = bannerColor as Color
@@ -352,6 +400,152 @@ fun EchoNetNavigation(
                         }
                     }
                 }
+            }
+        }
+
+        // Transient Connection Progress / Decline Notice Pill
+        AnimatedVisibility(
+            visible = connectionNotice != null && activeBanner == null && currentDestination?.route != "onboarding",
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            connectionNotice?.let { notice ->
+                val isError = notice.contains("declined", ignoreCase = true) ||
+                    notice.contains("failed", ignoreCase = true) ||
+                    notice.contains("not respond", ignoreCase = true) ||
+                    notice.contains("not found", ignoreCase = true)
+                val accent = if (isError) Crisis else Signal
+                EchoNetCard(
+                    accentTint = accent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { navStateViewModel.dismissConnectionNotice() }
+                        .testTag("connection_notice_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isError) Icons.Outlined.LinkOff else Icons.Outlined.Sensors,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = notice,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Foreground,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { navStateViewModel.dismissConnectionNotice() },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Dismiss notice", tint = MutedForeground, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Global Frosted Receiving-Device Connection Confirmation Modal (First-time / Unpaired Peers)
+        incomingConnectionRequest?.let { req ->
+            if (currentDestination?.route != "onboarding") {
+                val accentColor = if (req.isRescueTeam) RescueCyan else Accent
+                AlertDialog(
+                    onDismissRequest = { navStateViewModel.declineIncomingConnection() },
+                    containerColor = CardGlassStrong,
+                    shape = RoundedCornerShape(24.dp),
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .background(accentColor.copy(alpha = 0.16f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (req.isRescueTeam) Icons.Outlined.LocalPolice else Icons.Outlined.Sensors,
+                                    contentDescription = null,
+                                    tint = accentColor
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = "Connection Request",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Foreground,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "ID ${req.shortId}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MutedForeground
+                                )
+                            }
+                        }
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "${req.peerName} wants to connect to this phone.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Foreground,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (req.isRescueTeam) {
+                                    Badge(text = "TEST RESCUE", color = RescueCyan)
+                                }
+                            }
+                            Text(
+                                text = "Accepting opens direct encrypted messaging and DTN mesh relay, and remembers this phone for automatic future reconnection.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MutedForeground
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = { navStateViewModel.acceptIncomingConnection() },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("accept_connection_button"),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = accentColor,
+                                contentColor = Background
+                            )
+                        ) {
+                            Text("Accept", fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        OutlinedButton(
+                            onClick = { navStateViewModel.declineIncomingConnection() },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("decline_connection_button"),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, Crisis.copy(alpha = 0.6f))
+                        ) {
+                            Text("Decline", color = Crisis)
+                        }
+                    }
+                )
             }
         }
     }

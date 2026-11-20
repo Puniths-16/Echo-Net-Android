@@ -119,7 +119,7 @@ class WifiDirectDiscoveryTest {
         assertEquals(updatedTimestamp, updatedNode.lastSeen)
         assertEquals(NodeRole.RELAY, updatedNode.role) // Preserved
         assertEquals(true, updatedNode.isGateway) // Preserved
-        assertEquals(listOf("GATEWAY_READY"), updatedNode.capabilities) // Preserved
+        assertEquals(listOf("GATEWAY_READY", "WIFI_DIRECT"), updatedNode.capabilities) // Preserved + Wi-Fi Direct capability
     }
 
     @Test
@@ -161,7 +161,7 @@ class WifiDirectDiscoveryTest {
         assertEquals(NodeState.CONNECTED, connectedNode.state)
         assertEquals(true, connectedNode.isGateway)
         assertEquals(NodeRole.GATEWAY, connectedNode.role)
-        assertEquals(listOf("P2P_CLIENT"), connectedNode.capabilities)
+        assertEquals(listOf("P2P_CLIENT", "WIFI_DIRECT"), connectedNode.capabilities)
         assertEquals(now, connectedNode.lastSeen)
     }
 
@@ -230,7 +230,7 @@ class WifiDirectDiscoveryTest {
             it.role == NodeRole.RELAY &&
             it.state == NodeState.CONNECTED &&
             it.isGateway &&
-            it.capabilities == listOf("RELAY_READY")
+            it.capabilities == listOf("RELAY_READY", "WIFI_DIRECT")
         })
         coVerify { meshNodeDao.deleteById(mac) }
     }

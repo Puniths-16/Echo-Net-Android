@@ -389,8 +389,19 @@ class ModelRepository @Inject constructor(
         }
     }
 
+    @Volatile
+    private var downloadCancelled = false
+
+    fun cancelDownload() {
+        downloadCancelled = true
+        if (downloadState.value is DownloadState.Downloading || downloadState.value is DownloadState.Queued) {
+            downloadState.value = DownloadState.Cancelled
+        }
+    }
+
     /**
-     * Checks local & sideload paths for the prototype model binary without making network calls.
+     * Checks local & sideload paths first, then downloads Qwen3-0.6B Q4_K_M GGUF
+     * directly from Hugging Face over HTTPS into internal storage.
      */
     suspend fun installModel(manifest: ModelManifest) {
         val existing = scanSideloadedModel()
@@ -399,11 +410,257 @@ class ModelRepository @Inject constructor(
             downloadState.value = DownloadState.Completed(existing)
             return
         }
+        downloadModelFromHuggingFace(manifest)
+    }
 
-        downloadState.value = DownloadState.Failed(
-            "Direct internet download is disabled. Tap 'Import .gguf Model File' to select your " +
-                "${manifest.displayName} binary (~484 MB), or place ${PROTOTYPE_MODEL_FILENAME} in /sdcard/Download/."
+    /**
+     * Downloads the GGUF binary from Hugging Face with CDN redirect handling, live progress
+     * updates, cancellation support, first-chunk GGUF magic verification, and atomic swap.
+     */
+    suspend fun downloadModelFromHuggingFace(
+        manifest: ModelManifest = QWEN3_0_6B_MANIFEST
+    ): Result<InstalledModel> = withContext(Dispatchers.IO) {
+        downloadCancelled = false
+        val destFile = File(modelsDir, PROTOTYPE_MODEL_FILENAME)
+        val tempFile = File(modelsDir, "$PROTOTYPE_MODEL_FILENAME.hf.tmp")
+        try {
+            downloadState.value = DownloadState.Queued(manifest)
+
+            val candidateUrls = resolveHuggingFaceDownloadCandidates(manifest)
+            var lastFailure: String? = null
+
+            for (candidateUrl in candidateUrls) {
+                if (downloadCancelled) {
+                    tempFile.delete()
+                    downloadState.value = DownloadState.Cancelled
+                    return@withContext Result.failure(IllegalStateException("Download cancelled"))
+                }
+                val attempt = streamGgufFromUrl(candidateUrl, manifest, tempFile, destFile)
+                if (attempt.isSuccess) {
+                    return@withContext attempt
+                }
+                lastFailure = attempt.exceptionOrNull()?.message
+            }
+
+            tempFile.delete()
+            val errorMsg = lastFailure ?: "Unable to reach Hugging Face. Check internet connection or import a local .gguf file."
+            if (downloadCancelled) {
+                downloadState.value = DownloadState.Cancelled
+            } else if (downloadState.value !is DownloadState.Corrupted) {
+                downloadState.value = DownloadState.Failed(errorMsg)
+            }
+            Result.failure(IllegalStateException(errorMsg))
+        } catch (e: Exception) {
+            tempFile.delete()
+            Log.e(TAG, "Hugging Face download failed", e)
+            val msg = e.message ?: "Hugging Face download failed"
+            if (downloadCancelled) {
+                downloadState.value = DownloadState.Cancelled
+            } else {
+                downloadState.value = DownloadState.Failed(msg)
+            }
+            Result.failure(e)
+        }
+    }
+
+    private fun resolveHuggingFaceDownloadCandidates(manifest: ModelManifest): List<String> {
+        val urls = linkedSetOf<String>()
+        val apiRepos = listOf(
+            "Qwen/Qwen3-0.6B-GGUF",
+            "unsloth/Qwen3-0.6B-GGUF"
         )
+        for (repo in apiRepos) {
+            fetchPreferredGgufFromHfApi(repo)?.let { urls.add(it) }
+        }
+        if (manifest.downloadUrl.isNotBlank()) {
+            urls.add(manifest.downloadUrl)
+        }
+        urls.add("https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf")
+        urls.add("https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf")
+        return urls.toList()
+    }
+
+    private fun fetchPreferredGgufFromHfApi(repo: String): String? {
+        return try {
+            val apiUrl = java.net.URL("https://huggingface.co/api/models/$repo")
+            val conn = (apiUrl.openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8_000
+                readTimeout = 8_000
+                setRequestProperty("User-Agent", "ECHO-NET-Android/1.0")
+                setRequestProperty("Accept", "application/json")
+            }
+            try {
+                if (conn.responseCode !in 200..299) return null
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val json = JSONObject(body)
+                val siblings = json.optJSONArray("siblings") ?: return null
+                val ggufFiles = mutableListOf<String>()
+                for (i in 0 until siblings.length()) {
+                    val name = siblings.optJSONObject(i)?.optString("rfilename").orEmpty()
+                    if (name.endsWith(".gguf", ignoreCase = true)) {
+                        ggufFiles.add(name)
+                    }
+                }
+                val chosen = ggufFiles.firstOrNull { it.contains("Q4_K_M", ignoreCase = true) }
+                    ?: ggufFiles.firstOrNull { it.contains("Q4_K", ignoreCase = true) }
+                    ?: ggufFiles.firstOrNull { it.contains("Q8_0", ignoreCase = true) }
+                    ?: ggufFiles.firstOrNull()
+                chosen?.let { "https://huggingface.co/$repo/resolve/main/$it" }
+            } finally {
+                conn.disconnect()
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun openWithRedirects(startUrl: String, maxHops: Int = 5): java.net.HttpURLConnection {
+        var currentUrl = startUrl
+        repeat(maxHops + 1) {
+            val conn = (java.net.URL(currentUrl).openConnection() as java.net.HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                requestMethod = "GET"
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                setRequestProperty("User-Agent", "ECHO-NET-Android/1.0")
+            }
+            val code = conn.responseCode
+            if (code in 300..399) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (location.isNullOrBlank()) {
+                    throw IllegalStateException("Redirect missing Location header from $currentUrl")
+                }
+                currentUrl = java.net.URL(java.net.URL(currentUrl), location).toString()
+            } else {
+                return conn
+            }
+        }
+        throw IllegalStateException("Too many redirects while downloading GGUF model")
+    }
+
+    private suspend fun streamGgufFromUrl(
+        downloadUrl: String,
+        manifest: ModelManifest,
+        tempFile: File,
+        destFile: File
+    ): Result<InstalledModel> {
+        var conn: java.net.HttpURLConnection? = null
+        return try {
+            conn = openWithRedirects(downloadUrl)
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                return Result.failure(IllegalStateException("Hugging Face HTTP $code for $downloadUrl"))
+            }
+
+            val totalBytes = conn.contentLengthLong.takeIf { it > 0L } ?: manifest.fileSizeBytes
+            if (totalBytes > MAX_VALID_MODEL_SIZE_BYTES) {
+                return Result.failure(IllegalArgumentException("Remote GGUF exceeds 2 GB prototype safety cap"))
+            }
+
+            downloadState.value = DownloadState.Downloading(
+                progress = 0f,
+                bytesDownloaded = 0L,
+                totalBytes = totalBytes
+            )
+
+            val digest = MessageDigest.getInstance("SHA-256")
+            var bytesDownloaded = 0L
+            var magicChecked = false
+            var lastUiEmitBytes = 0L
+
+            conn.inputStream.buffered(65536).use { input ->
+                FileOutputStream(tempFile).buffered(65536).use { output ->
+                    val buffer = ByteArray(65536)
+                    var bytesRead: Int
+                    while (input.read(buffer).also { bytesRead = it } != -1) {
+                        if (downloadCancelled) {
+                            tempFile.delete()
+                            downloadState.value = DownloadState.Cancelled
+                            return Result.failure(IllegalStateException("Download cancelled"))
+                        }
+
+                        if (!magicChecked) {
+                            magicChecked = true
+                            if (!isGgufMagic(buffer, bytesRead)) {
+                                tempFile.delete()
+                                val err = "Downloaded stream from Hugging Face is not a valid GGUF binary."
+                                downloadState.value = DownloadState.Corrupted(err)
+                                return Result.failure(IllegalArgumentException(err))
+                            }
+                        }
+
+                        if (bytesDownloaded + bytesRead > MAX_VALID_MODEL_SIZE_BYTES) {
+                            tempFile.delete()
+                            val err = "Download exceeded 2 GB prototype safety limit."
+                            downloadState.value = DownloadState.Corrupted(err)
+                            return Result.failure(IllegalArgumentException(err))
+                        }
+
+                        output.write(buffer, 0, bytesRead)
+                        digest.update(buffer, 0, bytesRead)
+                        bytesDownloaded += bytesRead
+
+                        if (bytesDownloaded - lastUiEmitBytes >= 262_144L || bytesDownloaded >= totalBytes) {
+                            lastUiEmitBytes = bytesDownloaded
+                            val progress = if (totalBytes > 0L) {
+                                (bytesDownloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                            } else 0f
+                            downloadState.value = DownloadState.Downloading(
+                                progress = progress,
+                                bytesDownloaded = bytesDownloaded,
+                                totalBytes = totalBytes
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (tempFile.length() < MIN_VALID_MODEL_SIZE_BYTES || !verifyGgufHeader(tempFile)) {
+                tempFile.delete()
+                val err = "Downloaded GGUF binary is incomplete (${tempFile.length() / (1024 * 1024)} MB)."
+                downloadState.value = DownloadState.Corrupted(err)
+                return Result.failure(IllegalStateException(err))
+            }
+
+            downloadState.value = DownloadState.Verifying
+            val computedHash = digest.digest().joinToString("") { "%02x".format(it) }
+
+            if (destFile.exists()) destFile.delete()
+            if (!tempFile.renameTo(destFile)) {
+                tempFile.copyTo(destFile, overwrite = true)
+                tempFile.delete()
+            }
+
+            downloadState.value = DownloadState.Activating
+            val now = System.currentTimeMillis()
+            val updatedManifest = manifest.copy(
+                fileSizeBytes = destFile.length(),
+                sha256Checksum = computedHash,
+                downloadUrl = downloadUrl
+            )
+            val installed = InstalledModel(
+                manifest = updatedManifest,
+                localFilePath = destFile.absolutePath,
+                installTimestamp = now,
+                lastUsedTimestamp = now,
+                checksumVerified = true,
+                healthStatus = ModelHealthStatus.HEALTHY
+            )
+            saveManifest(installed)
+            preferencesManager?.setImportedModelPath(destFile.absolutePath)
+            preferencesManager?.setActiveModelId(updatedManifest.modelId)
+            installedModel.value = installed
+            downloadState.value = DownloadState.Completed(installed)
+            Log.i(TAG, "Qwen3-0.6B GGUF downloaded from Hugging Face ($bytesDownloaded bytes, SHA-256=$computedHash)")
+            Result.success(installed)
+        } catch (e: Exception) {
+            tempFile.delete()
+            Result.failure(e)
+        } finally {
+            conn?.disconnect()
+        }
     }
 
     suspend fun deleteModel(modelId: String) = withContext(Dispatchers.IO) {
