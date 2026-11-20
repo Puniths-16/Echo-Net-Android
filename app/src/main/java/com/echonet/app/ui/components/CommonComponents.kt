@@ -89,6 +89,7 @@ fun GlassyBackdrop(
             )
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            if (size.maxDimension <= 0f) return@Canvas
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(primaryGlow.copy(alpha = 0.55f), Color.Transparent),
